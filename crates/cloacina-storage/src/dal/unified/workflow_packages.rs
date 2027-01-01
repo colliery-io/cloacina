@@ -22,6 +22,7 @@
 
 use super::DAL;
 use super::models::{NewUnifiedWorkflowPackage, UnifiedWorkflowPackage};
+use super::package_catalog::CatalogRows;
 use crate::database::WriteTransaction;
 use crate::database::schema::unified::{workflow_packages, workflow_registry};
 use crate::database::universal_types::{UniversalBool, UniversalTimestamp, UniversalUuid};
@@ -222,7 +223,8 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// Delete a package version in one transaction (CLOACINA-T-1098). The
-    /// delete removes the `workflow_packages` row and the builds of the version.
+    /// delete removes the `workflow_packages` row, the entry of the version in
+    /// the package catalog, and the builds of the version.
     /// The builds are the `package_artifacts` rows and the `package_providers`
     /// rows. A `package_artifacts` row holds a library per target, or a
     /// vendored Python set per platform.
@@ -287,6 +289,11 @@ impl<'a> WorkflowPackagesDAL<'a> {
                 if in_use > 0 {
                     return Ok(in_use);
                 }
+                let version = workflow_packages::table
+                    .filter(workflow_packages::package_name.eq(&pn))
+                    .filter(workflow_packages::version.eq(&ver));
+                let archives: Vec<UniversalUuid> =
+                    version.select(workflow_packages::registry_id).load(conn)?;
                 diesel::delete(
                     package_artifacts::table
                         .filter(package_artifacts::package_name.eq(&pn))
@@ -299,12 +306,8 @@ impl<'a> WorkflowPackagesDAL<'a> {
                         .filter(package_providers::version.eq(&ver)),
                 )
                 .execute(conn)?;
-                diesel::delete(
-                    workflow_packages::table
-                        .filter(workflow_packages::package_name.eq(&pn))
-                        .filter(workflow_packages::version.eq(&ver)),
-                )
-                .execute(conn)?;
+                diesel::delete(version).execute(conn)?;
+                conn.delete_version(&pn, &ver, &archives)?;
                 Ok(0)
             })
         })

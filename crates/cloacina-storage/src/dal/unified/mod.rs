@@ -76,7 +76,6 @@ pub mod task_execution;
 pub mod task_execution_metadata;
 pub mod workflow_execution;
 pub mod workflow_packages;
-pub mod workflow_registry_storage;
 #[cfg(all(test, feature = "sqlite"))]
 mod write_lock_tests;
 
@@ -98,7 +97,6 @@ pub(crate) use task_execution::TaskExecutionDAL;
 pub(crate) use task_execution_metadata::TaskExecutionMetadataDAL;
 pub(crate) use workflow_execution::WorkflowExecutionDAL;
 pub(crate) use workflow_packages::WorkflowPackagesDAL;
-pub use workflow_registry_storage::UnifiedRegistryStorage;
 
 /// The unified Data Access Layer struct.
 ///

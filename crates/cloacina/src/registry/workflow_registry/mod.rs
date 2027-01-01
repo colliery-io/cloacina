@@ -19,9 +19,10 @@
 //! `WorkflowRegistryImpl` joins the parts of the registry into one system for
 //! packaged workflows: storage, loading, validation and task registration.
 
+#[macro_use]
 mod database;
 pub mod filesystem;
-mod package;
+mod upload;
 
 pub use database::{
     BuildQueueStats, ClaimedBuild, InspectedPackage, InterfaceCheck, InterfaceRebuild,
@@ -31,7 +32,10 @@ pub use database::{
     reconciler_stats, release_build,
 };
 
+pub use upload::{PublishedPackage, check_archive, check_version};
+
 use async_trait::async_trait;
+use fidius_catalog::{CatalogError, Digest};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Weak};
@@ -41,10 +45,13 @@ use crate::database::Database;
 use crate::dispatcher::Dispatcher;
 use crate::registry::error::RegistryError;
 use crate::registry::loader::TaskRegistrar;
-use crate::registry::traits::{RegistryStorage, WorkflowRegistry};
+use crate::registry::traits::{
+    LoadSignature, LoadSignatureRefusal, RegistryStorage, WorkflowRegistry,
+};
 use crate::registry::types::{
     LoadedWorkflow, WorkflowMetadata, WorkflowPackageId, WorkflowSourceFile,
 };
+use crate::security::{Author, AuthorTrust, VerificationError};
 use crate::task::TaskNamespace;
 
 /// The size limit of one file when the registry extracts source for display
@@ -77,6 +84,9 @@ pub struct WorkflowRegistryImpl<S: RegistryStorage> {
     /// executor of the dispatcher holds the reconciler, which holds this
     /// registry.
     dispatcher: Option<Weak<dyn Dispatcher>>,
+    /// Who can sign a package that this registry takes, and if it needs a
+    /// signature.
+    author_trust: AuthorTrust,
 }
 
 /// How many runs of a package one transaction cancels. Other writers wait for
@@ -110,6 +120,14 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         self
     }
 
+    /// Sets who can sign a package that this registry takes, and if a package
+    /// needs a signature (CLOACINA-T-1780). With no call, a package needs none,
+    /// and the registry refuses each signed package, because it trusts no key.
+    pub fn author_trust(mut self, trust: AuthorTrust) -> Self {
+        self.author_trust = trust;
+        self
+    }
+
     /// Creates a workflow registry implementation.
     ///
     /// # Arguments
@@ -129,6 +147,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     pub fn new(storage: S, database: Database) -> Result<Self, RegistryError> {
         let registrar = TaskRegistrar::new().map_err(RegistryError::Loader)?;
 
+        let author_trust = AuthorTrust {
+            org_ids: Vec::new(),
+            database: database.clone(),
+            required: false,
+        };
         Ok(Self {
             storage,
             database,
@@ -137,6 +160,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             refuse_dirty: false,
             build_policy: None,
             dispatcher: None,
+            author_trust,
         })
     }
 
@@ -306,20 +330,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         &self,
         package_id: Uuid,
     ) -> Result<Option<(WorkflowMetadata, Vec<u8>)>, RegistryError> {
-        let ins = match self.inspect_package_by_id(package_id).await? {
-            Some(ins) => ins,
-            None => return Ok(None),
+        let Some(ins) = self.inspect_package_by_id(package_id).await? else {
+            return Ok(None);
         };
-        let registry_id = ins.metadata.registry_id.to_string();
-        let package_data = match self.storage.retrieve_binary(&registry_id).await? {
-            Some(data) => data,
-            None => {
-                return Err(RegistryError::Internal(
-                    "Package metadata exists but binary data is missing".to_string(),
-                ));
-            }
-        };
-        Ok(Some((ins.metadata, package_data)))
+        let archive = self.read_archive(&ins.content_hash, &ins.metadata).await?;
+        Ok(Some((ins.metadata, archive)))
     }
 
     /// Extracts the source files that a person can read from the kept
@@ -602,24 +617,13 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         &self,
         package_id: Uuid,
     ) -> Result<Option<(WorkflowMetadata, Vec<u8>)>, RegistryError> {
-        // Get metadata from database
-        let (registry_id, metadata, _compiled) =
-            match self.get_package_metadata_by_id(package_id).await? {
-                Some(data) => data,
-                None => return Ok(None),
-            };
-
-        // Get binary data from storage
-        let package_data = match self.storage.retrieve_binary(&registry_id).await? {
-            Some(data) => data,
-            None => {
-                return Err(RegistryError::Internal(
-                    "Package metadata exists but binary data is missing".to_string(),
-                ));
-            }
+        let Some((content_hash, metadata, _compiled)) =
+            self.get_package_metadata_by_id(package_id).await?
+        else {
+            return Ok(None);
         };
-
-        Ok(Some((metadata, package_data)))
+        let archive = self.read_archive(&content_hash, &metadata).await?;
+        Ok(Some((metadata, archive)))
     }
 
     /// Gets a workflow package by name and version.
@@ -690,8 +694,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         &mut self,
         package_id: Uuid,
     ) -> Result<(), RegistryError> {
-        // Get package metadata to find the registry_id for storage cleanup
-        let (registry_id, _metadata, _compiled) =
+        // Get the hash of the archive, to delete it at the end
+        let (content_hash, _metadata, _compiled) =
             match self.get_package_metadata_by_id(package_id).await? {
                 Some(data) => data,
                 None => return Ok(()), // Idempotent - already doesn't exist
@@ -709,10 +713,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 .map_err(RegistryError::Loader)?;
         }
 
-        // Delete binary data from storage
-        self.storage.delete_binary(&registry_id).await?;
-
-        Ok(())
+        self.delete_archive(&content_hash).await
     }
 
     /// Unregisters a workflow package by name and version.
@@ -757,224 +758,88 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let outcome = self.delete_version_rows(package_name, version).await?;
         if let PackageVersionDelete::Removed {
             package_ids,
-            registry_ids,
+            content_hashes,
         } = &outcome
         {
-            for id in package_ids.iter().chain(registry_ids.iter()) {
+            for id in package_ids {
                 if self.loaded_packages.remove(id).is_some() {
                     self.registrar
                         .unregister_package_tasks(&id.to_string())
                         .map_err(RegistryError::Loader)?;
                 }
             }
-            for registry_id in registry_ids {
-                self.storage.delete_binary(&registry_id.to_string()).await?;
+            for content_hash in content_hashes {
+                self.delete_archive(content_hash).await?;
             }
         }
         Ok(outcome)
     }
+
+    /// The bytes of the archive of a package version. `content_hash` is their
+    /// SHA-256.
+    async fn read_archive(
+        &self,
+        content_hash: &str,
+        metadata: &WorkflowMetadata,
+    ) -> Result<Vec<u8>, RegistryError> {
+        let missing = || {
+            RegistryError::Internal(format!(
+                "The archive of {} v{} is not in the package catalog. A release before 0.16.0 \
+                 stored it. Upload the package again with a new version number.",
+                metadata.package_name, metadata.version
+            ))
+        };
+        let Ok(digest) = digest_of(content_hash) else {
+            return Err(missing());
+        };
+        match self.storage.get(&digest).await {
+            Ok(bytes) => Ok(bytes.into()),
+            Err(CatalogError::BlobNotFound(_)) => Err(missing()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Which keys count for a package that is stored: those of `org_ids` in
+    /// `trust_database`, or in the database of this registry.
+    fn load_trust(
+        &self,
+        org_ids: &[crate::UniversalUuid],
+        trust_database: Option<&Database>,
+    ) -> AuthorTrust {
+        AuthorTrust {
+            org_ids: org_ids.to_vec(),
+            database: trust_database.unwrap_or(&self.database).clone(),
+            required: true,
+        }
+    }
+
+    /// Deletes the archive of a removed version. An upload puts its archive
+    /// first, and its version after that. So the archive of a version that was
+    /// uploaded a short time ago stays, because an upload of the same bytes
+    /// can run now.
+    async fn delete_archive(&self, content_hash: &str) -> Result<(), RegistryError> {
+        if let Ok(digest) = digest_of(content_hash) {
+            self.storage.delete_older(&digest, MAX_UPLOAD_TIME).await?;
+        }
+        Ok(())
+    }
+}
+
+/// More time than an upload needs from its archive to its version.
+const MAX_UPLOAD_TIME: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// The digest of the archive that has the SHA-256 `content_hash`.
+fn digest_of(content_hash: &str) -> Result<Digest, CatalogError> {
+    format!("sha256:{content_hash}").parse()
 }
 
 #[async_trait]
-impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl<S> {
+impl<S: RegistryStorage> WorkflowRegistry for WorkflowRegistryImpl<S> {
     async fn register_workflow(
         &mut self,
         package_data: Vec<u8>,
     ) -> Result<WorkflowPackageId, RegistryError> {
-        // 1. Require a bzip2 source archive (.cloacina)
-        if !Self::is_cloacina_package(&package_data) {
-            return Err(RegistryError::ValidationError {
-                reason: "Package data is not a valid .cloacina bzip2 source archive. \
-                         Raw library registration is not supported."
-                    .to_string(),
-            });
-        }
-
-        // 2. Read the manifest to extract package name/version for duplicate checking.
-        //    We do this by writing to a temp dir and calling unpack + load_manifest.
-        let work_dir = tempfile::TempDir::new()
-            .map_err(|e| RegistryError::Internal(format!("Failed to create temp dir: {}", e)))?;
-        let archive_path = work_dir.path().join("pkg.cloacina");
-        std::fs::write(&archive_path, &package_data)
-            .map_err(|e| RegistryError::Internal(format!("Failed to write archive: {}", e)))?;
-        let extract_dir = work_dir.path().join("source");
-        std::fs::create_dir_all(&extract_dir)
-            .map_err(|e| RegistryError::Internal(format!("Failed to create extract dir: {}", e)))?;
-
-        let source_dir =
-            cloacina_workflow_plugin::unpack_limit::unpack_package(&archive_path, &extract_dir)
-                .map_err(|e| RegistryError::ValidationError {
-                    reason: format!("Failed to unpack source archive: {}", e),
-                })?;
-
-        let manifest = cloacina_workflow_plugin::manifest::load_resolved_manifest(&source_dir)
-            .map_err(|e| RegistryError::ValidationError {
-                reason: format!("Failed to load package.toml: {}", e),
-            })?;
-
-        let pkg_name = manifest.package.name.clone();
-        let pkg_version = manifest.package.version.clone();
-
-        // CLOACINA-T-1372: a tenant set to refuse packages packed from a
-        // working tree with changes that were not committed.
-        if self.refuse_dirty
-            && manifest
-                .metadata
-                .source
-                .as_ref()
-                .and_then(|s| s.dirty)
-                .unwrap_or(false)
-        {
-            return Err(RegistryError::DirtyPackage {
-                package_name: pkg_name,
-                version: pkg_version,
-            });
-        }
-
-        // CLOACINA-T-1485: refuse a build section over the operator's cap.
-        // The row keeps what the package declares, not the values of today:
-        // the build takes the default of its day for what is not declared.
-        let build_limits = manifest.metadata.build.as_ref().filter(|b| !b.is_empty());
-        if let (Some(limits), Some(policy)) = (build_limits, &self.build_policy) {
-            policy
-                .resolve(limits)
-                .map_err(|reason| RegistryError::BuildLimitsRefused {
-                    package_name: pkg_name.clone(),
-                    version: pkg_version.clone(),
-                    reason,
-                })?;
-        }
-        let build_limits = build_limits
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(RegistryError::Serialization)?;
-
-        // CLOACINA-T-1048: refuse at upload a Python package that the Python
-        // of this server cannot run: `requires_python`, and the version its
-        // dependencies were vendored for. A process with no Python runtime
-        // has no version to check against.
-        if manifest.metadata.language.eq_ignore_ascii_case("python")
-            && let Some(python) =
-                crate::python_runtime::python_runtime().and_then(|r| r.python_version())
-        {
-            cloacina_workflow_plugin::python_env::check_python(
-                &pkg_name,
-                manifest.metadata.requires_python.as_deref(),
-                manifest.metadata.vendored.as_ref(),
-                &python,
-                "this server",
-            )
-            .map_err(|reason| RegistryError::ValidationError { reason })?;
-        }
-
-        // CLOACINA-T-1097: refuse at upload a Python package the compiler
-        // cannot build: dependencies with no lock file and no `vendor/`, or a
-        // lock file that fails the compiler's checks. The same function as the
-        // compiler and `cloacinactl package validate`, on the same unpacked
-        // folder. Nothing is stored before this point.
-        if manifest.metadata.language.eq_ignore_ascii_case("python") {
-            cloacina_workflow_plugin::python_vendor::vendor_plan(&pkg_name, &source_dir)
-                .map_err(|reason| RegistryError::PythonDependenciesNotLocked { reason })?;
-        }
-
-        // 3. Content hash for idempotency + audit of what's installed.
-        let content_hash = {
-            use sha2::{Digest, Sha256};
-            let mut hasher = Sha256::new();
-            hasher.update(&package_data);
-            hex::encode(hasher.finalize())
-        };
-
-        // 4. Look up the live rows of this package name: the active row and
-        //    the candidates (CLOACINA-T-1018).
-        //    - Same hash as a candidate that waits or builds → idempotent,
-        //      return its id.
-        //    - Same hash as a candidate whose build failed → refuse, as for
-        //      different bytes of that version (CLOACINA-T-1611). The same
-        //      bytes give the same failed build.
-        //    - Same hash as the active row → idempotent, return its id. A
-        //      candidate that waits is abandoned: the caller asked for the
-        //      version that is in service.
-        //    - Different → insert a candidate. The active row stays in service
-        //      until the build of the candidate succeeds.
-        let live = self.get_live_rows_by_name(&pkg_name).await?;
-        if let Some((id, _, status)) = live
-            .iter()
-            .find(|(_, hash, status)| hash == &content_hash && status != "success")
-        {
-            if status == "failed" {
-                return Err(RegistryError::PackageExists {
-                    package_name: pkg_name,
-                    version: pkg_version,
-                });
-            }
-            return Ok(*id);
-        }
-        if let Some((id, _, _)) = live
-            .iter()
-            .find(|(_, hash, status)| hash == &content_hash && status == "success")
-        {
-            if live.len() > 1 {
-                // The same bytes as the active row: the same version.
-                self.abandon_candidates(&pkg_name, &pkg_version).await?;
-            }
-            return Ok(*id);
-        }
-
-        let package_metadata = crate::registry::loader::package_loader::PackageMetadata {
-            package_name: pkg_name,
-            // Workflow name from the package.toml manifest — available at upload
-            // (pre-build); the build-success extraction later overwrites the full
-            // metadata (incl. tasks) with the authoritative cdylib values.
-            workflow_name: manifest.metadata.workflow_name.clone().unwrap_or_default(),
-            version: pkg_version,
-            description: manifest.metadata.description.clone(),
-            author: manifest.metadata.author.clone(),
-            tasks: vec![],
-            graph_data: None,
-            architecture: std::env::consts::ARCH.to_string(),
-            symbols: vec![],
-            workflow_triggers: vec![],
-            workflow_reactor_subscriptions: vec![],
-            // Filled at build success from the cdylib's input-interface
-            // entrypoint (COLLIERY-I-0127); empty at upload.
-            declared_params: vec![],
-            declared_surfaces: vec![],
-            // Filled at build success from the compiler doc parse (CLOACINA-T-0754).
-            task_docs: Default::default(),
-            // CLOACINA-T-1048: where a Python package with native vendored
-            // dependencies can run. Dispatch reads it.
-            python_platforms: cloacina_workflow_plugin::python_env::runnable_platforms(
-                manifest.metadata.vendored.as_ref(),
-            ),
-            // CLOACINA-T-1372: where the package came from, for the versions
-            // list, the package detail and each run.
-            source: manifest
-                .metadata
-                .source
-                .as_ref()
-                .map(crate::registry::loader::package_loader::api_source),
-        };
-
-        let registry_id = self.storage.store_binary(package_data).await?;
-
-        // Content-hash artifact reuse (CLOACINA-T-0523): if an earlier row compiled the
-        // same bytes successfully, skip the build queue and pre-populate the
-        // new row as `success` with the existing compiled_data.
-        let prebuilt = self.find_success_by_hash(&content_hash).await?;
-        let prebuilt_bytes = prebuilt.map(|(_, bytes)| bytes);
-
-        let package_id = self
-            .insert_candidate(
-                &registry_id,
-                &package_metadata,
-                &content_hash,
-                prebuilt_bytes,
-                build_limits,
-            )
-            .await?;
-
-        Ok(package_id)
+        Ok(self.publish_package(package_data).await?.id)
     }
 
     async fn get_workflow(
@@ -982,27 +847,15 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         package_name: &str,
         version: &str,
     ) -> Result<Option<LoadedWorkflow>, RegistryError> {
-        // 1. Get metadata + compiled bytes from database (success rows only)
-        let (registry_id, package_metadata, compiled_data) =
-            match self.get_package_metadata(package_name, version).await? {
-                Some(data) => data,
-                None => return Ok(None),
-            };
-
-        // 2. Retrieve source archive from storage
-        let package_data = match self.storage.retrieve_binary(&registry_id).await? {
-            Some(data) => data,
-            None => {
-                return Err(RegistryError::Internal(
-                    "Package metadata exists but binary data is missing".to_string(),
-                ));
-            }
+        // Success rows only
+        let Some((row, package_metadata)) =
+            self.get_package_metadata(package_name, version).await?
+        else {
+            return Ok(None);
         };
-
-        // 3. Create loaded workflow
         let workflow_metadata = WorkflowMetadata {
             id: Uuid::new_v4(), // This should be the actual package ID from the database
-            registry_id: Uuid::parse_str(&registry_id).map_err(RegistryError::InvalidUuid)?,
+            registry_id: row.registry_id.0,
             workflow_name: if package_metadata.workflow_name.is_empty() {
                 package_metadata.package_name.clone()
             } else {
@@ -1029,10 +882,13 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
             workflow_triggers: package_metadata.workflow_triggers.clone(),
         };
 
+        let package_data = self
+            .read_archive(&row.content_hash, &workflow_metadata)
+            .await?;
         Ok(Some(LoadedWorkflow {
             metadata: workflow_metadata,
             package_data,
-            compiled_data,
+            compiled_data: row.compiled_data.map(|bytes| bytes.into_inner()),
         }))
     }
 
@@ -1040,21 +896,12 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         &self,
         package_id: Uuid,
     ) -> Result<Option<LoadedWorkflow>, RegistryError> {
-        let Some((registry_id, metadata, compiled_data)) =
+        let Some((content_hash, metadata, compiled_data)) =
             self.get_built_version(package_id, true).await?
         else {
             return Ok(None);
         };
-        let package_data = self
-            .storage
-            .retrieve_binary(&registry_id)
-            .await?
-            .ok_or_else(|| {
-                RegistryError::Internal(format!(
-                    "the source archive of {} v{} is missing",
-                    metadata.package_name, metadata.version
-                ))
-            })?;
+        let package_data = self.read_archive(&content_hash, &metadata).await?;
         Ok(Some(LoadedWorkflow {
             metadata,
             package_data,
@@ -1090,7 +937,7 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         version: &str,
     ) -> Result<(), RegistryError> {
         // 1. Get package metadata to find the package ID
-        let (registry_id, _, _) = self
+        let (row, _) = self
             .get_package_metadata(package_name, version)
             .await?
             .ok_or_else(|| RegistryError::PackageNotFound {
@@ -1098,44 +945,24 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
                 version: version.to_string(),
             })?;
 
-        // 2. Find the package ID to unregister tasks
-        let package_uuid = Uuid::parse_str(&registry_id).map_err(RegistryError::InvalidUuid)?;
-
-        // 3. Delete the row and its built artifacts (CLOACINA-T-1098). First,
+        // 2. Delete the row and its built artifacts (CLOACINA-T-1098). First,
         //    so a delete refused because an execution is pinned to the version
         //    leaves the loaded tasks in place.
         self.delete_package_metadata(package_name, version).await?;
 
-        // 4. Unregister tasks from global registry
-        if let Some(_namespaces) = self.loaded_packages.remove(&package_uuid) {
+        // 3. Unregister tasks from global registry
+        if self.loaded_packages.remove(&row.id.0).is_some() {
             self.registrar
-                .unregister_package_tasks(&package_uuid.to_string())
+                .unregister_package_tasks(&row.id.0.to_string())
                 .map_err(RegistryError::Loader)?;
         }
 
-        // 5. Delete binary data from storage
-        self.storage.delete_binary(&registry_id).await?;
-
-        Ok(())
+        // 4. Delete the archive
+        self.delete_archive(&row.content_hash).await
     }
 
-    /// Tells if a signature exists (CLOACINA-T-0571). It reads
-    /// `package_signatures` for a row with the given hash. The reconciler
-    /// checks the signature at load with `verify_package_signature`.
-    async fn find_signature(&self, package_hash: &str) -> Result<bool, RegistryError> {
-        use crate::security::{DbPackageSigner, PackageSigner};
-        let signer = DbPackageSigner::new(crate::dal::DAL::new(self.database.clone()));
-        match signer.find_signature(package_hash).await {
-            Ok(opt) => Ok(opt.is_some()),
-            Err(e) => Err(RegistryError::Internal(format!(
-                "find_signature DAL query failed for hash {}: {}",
-                package_hash, e
-            ))),
-        }
-    }
-
-    /// The load check (CLOACINA-T-1062). It reads the signature rows from the
-    /// database of this registry. It reads the trusted keys from
+    /// The load check (CLOACINA-T-1062). It reads `package.sig` and the package
+    /// digest from the archive. It reads the trusted keys from
     /// `trust_database`, or from the database of this registry when there is
     /// none.
     async fn verify_package_signature(
@@ -1143,27 +970,14 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         package_data: &[u8],
         org_ids: &[crate::UniversalUuid],
         trust_database: Option<&crate::Database>,
-    ) -> Result<
-        Result<
-            crate::registry::traits::LoadSignature,
-            crate::registry::traits::LoadSignatureRefusal,
-        >,
-        RegistryError,
-    > {
-        use crate::security::{DbKeyManager, DbPackageSigner};
-
-        let signer = DbPackageSigner::new(crate::dal::DAL::new(self.database.clone()));
-        let trust = trust_database.unwrap_or(&self.database).clone();
-        let key_manager = DbKeyManager::new(crate::dal::DAL::new(trust));
-        load_signature_answer(
-            crate::security::verify_stored_signature_for_orgs(
-                package_data,
-                org_ids,
-                &signer,
-                &key_manager,
-            )
-            .await,
-        )
+    ) -> Result<Result<LoadSignature, LoadSignatureRefusal>, RegistryError> {
+        let bytes = package_data.to_vec();
+        let (digest, signature) = upload::signed_content(bytes).await?;
+        let checked = self
+            .load_trust(org_ids, trust_database)
+            .check(&digest, signature.as_deref())
+            .await;
+        load_signature_answer(&crate::crypto::compute_package_hash(package_data), checked)
     }
 
     /// CLOACINA-T-0905 (more than one architecture): finds the artifact of one
@@ -1329,61 +1143,26 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         package_hash: &str,
         org_ids: &[crate::UniversalUuid],
         trust_database: Option<&crate::Database>,
-    ) -> Result<
-        Result<
-            crate::registry::traits::LoadSignature,
-            crate::registry::traits::LoadSignatureRefusal,
-        >,
-        RegistryError,
-    > {
-        use crate::security::{DbKeyManager, DbPackageSigner};
-
-        let signer = DbPackageSigner::new(crate::dal::DAL::new(self.database.clone()));
-        let trust = trust_database.unwrap_or(&self.database).clone();
-        let key_manager = DbKeyManager::new(crate::dal::DAL::new(trust));
-        load_signature_answer(
-            crate::security::verify_stored_signature_hash_for_orgs(
-                package_hash,
-                org_ids,
-                &signer,
-                &key_manager,
-            )
-            .await,
-        )
+    ) -> Result<Result<LoadSignature, LoadSignatureRefusal>, RegistryError> {
+        let Some((digest, signature)) = self.stored_signature(package_hash).await? else {
+            // The archive has a different signature now, or the version is gone.
+            return Ok(Err(LoadSignatureRefusal {
+                code: "missing_signature",
+                reason: "the catalog has no version with this archive".to_string(),
+                revoked_signer: None,
+            }));
+        };
+        let checked = self
+            .load_trust(org_ids, trust_database)
+            .check(&digest, signature.as_deref())
+            .await;
+        load_signature_answer(package_hash, checked)
     }
 
     async fn versions_in_use(
         &self,
     ) -> Result<Vec<crate::registry::traits::VersionInUse>, RegistryError> {
         self.versions_in_use().await
-    }
-
-    async fn revoked_signer_of(
-        &self,
-        package_hash: &str,
-        org_ids: &[crate::UniversalUuid],
-        trust_database: Option<&crate::Database>,
-    ) -> Result<Option<String>, RegistryError> {
-        use crate::security::{DbKeyManager, DbPackageSigner};
-
-        let failed = |e: String| RegistryError::Internal(format!("signer of a package: {e}"));
-        let signer = DbPackageSigner::new(crate::dal::DAL::new(self.database.clone()));
-        let trust = trust_database.unwrap_or(&self.database).clone();
-        let key_manager = DbKeyManager::new(crate::dal::DAL::new(trust));
-        let rows = signer
-            .find_signatures_for_orgs(package_hash, org_ids)
-            .await
-            .map_err(|e| failed(e.to_string()))?;
-        for (row, _stored_for) in rows {
-            if key_manager
-                .had_trust(org_ids, &row.key_fingerprint)
-                .await
-                .map_err(|e| failed(e.to_string()))?
-            {
-                return Ok(Some(row.key_fingerprint));
-            }
-        }
-        Ok(None)
     }
 
     async fn cancel_package_runs(
@@ -1454,49 +1233,41 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
     }
 }
 
-/// Turns the result of a check of a stored signature into the answer of the
-/// load check (CLOACINA-T-1062, CLOACINA-T-1119). `Ok(Ok)` is a package that
-/// passes. `Ok(Err)` is a package that does not pass, with its code. `Err` is
-/// a check that could not run.
+/// Turns the result of a check of an author into the answer of the load check
+/// (CLOACINA-T-1062, CLOACINA-T-1119). `Ok(Ok)` is a package that passes.
+/// `Ok(Err)` is a package that does not pass, with its code. `Err` is a check
+/// that could not run.
 fn load_signature_answer(
-    checked: Result<
-        (crate::security::VerificationResult, crate::UniversalUuid),
-        crate::security::VerificationError,
-    >,
-) -> Result<
-    Result<crate::registry::traits::LoadSignature, crate::registry::traits::LoadSignatureRefusal>,
-    RegistryError,
-> {
-    use crate::registry::traits::{LoadSignature, LoadSignatureRefusal};
-    use crate::security::VerificationError;
-
-    match checked {
-        Ok((result, trusted_by)) => Ok(Ok(LoadSignature {
-            package_hash: result.package_hash,
-            signer_fingerprint: result.signer_fingerprint,
-            trusted_by,
-        })),
-        Err(e) => {
-            let code = match &e {
-                VerificationError::SignatureNotFound { .. } => "missing_signature",
-                VerificationError::UntrustedSigner { .. } => "untrusted_signer",
-                VerificationError::RevokedSigner { .. } => "revoked_signer",
-                VerificationError::InvalidSignature
-                | VerificationError::TamperedPackage { .. }
-                | VerificationError::MalformedSignature { .. } => "invalid_signature",
-                // The check could not run: a database or key store error.
-                _ => {
-                    return Err(RegistryError::Internal(format!(
-                        "signature check failed: {e}"
-                    )));
-                }
-            };
-            Ok(Err(LoadSignatureRefusal {
-                code,
-                reason: e.to_string(),
-            }))
+    package_hash: &str,
+    checked: Result<Author, VerificationError>,
+) -> Result<Result<LoadSignature, LoadSignatureRefusal>, RegistryError> {
+    let error = match checked {
+        Ok(author) => {
+            return Ok(Ok(LoadSignature {
+                package_hash: package_hash.to_string(),
+                signer_fingerprint: author.fingerprint,
+                trusted_by: author.trusted_by,
+            }));
         }
-    }
+        Err(error) => error,
+    };
+    let reason = error.to_string();
+    let (code, revoked_signer) = match error {
+        VerificationError::SignatureNotFound => ("missing_signature", None),
+        VerificationError::UntrustedSigner => ("untrusted_signer", None),
+        VerificationError::RevokedSigner { fingerprint } => ("revoked_signer", Some(fingerprint)),
+        VerificationError::MalformedSignature(_) => ("invalid_signature", None),
+        VerificationError::Keys(_) => {
+            return Err(RegistryError::Internal(format!(
+                "signature check failed: {reason}"
+            )));
+        }
+    };
+    Ok(Err(LoadSignatureRefusal {
+        code,
+        reason,
+        revoked_signer,
+    }))
 }
 
 /// Unpacks a `.cloacina` source archive in a temporary directory. Then it
@@ -1573,13 +1344,13 @@ fn collect_source_files(
 
 #[cfg(test)]
 mod tests {
-    use crate::registry::storage::FilesystemRegistryStorage;
+    use crate::dal::FileBlobStore;
     use tempfile::TempDir;
 
     #[tokio::test]
     async fn test_registry_creation() {
         let temp_dir = TempDir::new().unwrap();
-        let _storage = FilesystemRegistryStorage::new(temp_dir.path()).unwrap();
+        let _storage = FileBlobStore::new(temp_dir.path()).unwrap();
 
         // Note: This test would need a proper database setup
         // For now, we'll just test the storage creation part
@@ -1589,7 +1360,7 @@ mod tests {
     #[test]
     fn test_registry_metrics() {
         let temp_dir = TempDir::new().unwrap();
-        let _storage = FilesystemRegistryStorage::new(temp_dir.path()).unwrap();
+        let _storage = FileBlobStore::new(temp_dir.path()).unwrap();
 
         // This would need a database for full testing
         // For now just test that we can create the storage
@@ -1621,12 +1392,9 @@ mod tests {
     }
 
     #[cfg(feature = "sqlite")]
-    async fn sqlite_registry() -> super::WorkflowRegistryImpl<
-        crate::dal::unified::workflow_registry_storage::UnifiedRegistryStorage,
-    > {
+    async fn sqlite_registry() -> super::WorkflowRegistryImpl<crate::dal::PackageBlobStore> {
         let db = crate::database::test_database().await;
-        let storage =
-            crate::dal::unified::workflow_registry_storage::UnifiedRegistryStorage::new(db.clone());
+        let storage = crate::dal::PackageBlobStore::new(db.clone());
         super::WorkflowRegistryImpl::new(storage, db).unwrap()
     }
 

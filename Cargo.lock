@@ -768,6 +768,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "bincode",
+ "bytes",
  "cel-interpreter",
  "chrono",
  "clap",

@@ -89,7 +89,7 @@ build), the example stops with an error and a non-zero exit code.
 ## Architecture
 
 The demo uses:
-- `UnifiedRegistryStorage`, which stores the package archive in the database
+- `PackageBlobStore`, which stores the package archive in the database
 - SQLite for the registry, the metadata and the execution state
 - `DefaultRunner` with the registry reconciler (`registry_storage_backend("sqlite")`)
 - The `simple-packaged` example as the workflow to execute

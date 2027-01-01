@@ -44,7 +44,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::registry::RegistryError;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use tracing::{info, warn};
@@ -116,7 +116,7 @@ impl BuildIdEnd {
 /// The end of a build that ran: [`BuildIdEnd::Failed`] when the row is
 /// `failed` now, else [`BuildIdEnd::Built`].
 async fn built_end(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     package_id: uuid::Uuid,
 ) -> Result<BuildIdEnd, RegistryError> {
     Ok(match registry.build_status(package_id).await?.as_deref() {
@@ -128,7 +128,7 @@ async fn built_end(
 /// `Some(end)` when the row is not there or not `building`: then a one-shot
 /// run writes nothing.
 async fn nothing_to_do(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     package_id: uuid::Uuid,
 ) -> Result<Option<BuildIdEnd>, RegistryError> {
     match registry.build_status(package_id).await? {
@@ -152,7 +152,7 @@ async fn nothing_to_do(
 /// N s"). It returns an error only when it cannot read the row or write the
 /// result.
 pub async fn run_build_id(
-    registry: Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>,
+    registry: Arc<WorkflowRegistryImpl<PackageBlobStore>>,
     package_id: uuid::Uuid,
     config: &CompilerConfig,
 ) -> Result<BuildIdEnd, RegistryError> {
@@ -176,7 +176,7 @@ pub async fn run_build_id(
 /// wrote its result. It returns an error only when it cannot read the row or
 /// write the result.
 pub async fn run_fetch(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     package_id: uuid::Uuid,
     config: &CompilerConfig,
     fetch: &FetchOnly,
@@ -198,7 +198,7 @@ pub async fn run_fetch(
 /// (`--build-id --fetch-dir`, CLOACINA-T-1484): [`run_build_id`] with the
 /// settings of the hand-off ([`CompilerConfig::with_handoff`]).
 pub async fn run_build_fetched(
-    registry: Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>,
+    registry: Arc<WorkflowRegistryImpl<PackageBlobStore>>,
     package_id: uuid::Uuid,
     config: &CompilerConfig,
     fetch_dir: &std::path::Path,
@@ -232,7 +232,7 @@ pub async fn run_build_fetched(
 /// holds the reason when the fetch cannot read the list or write the
 /// hand-off: the binary then ends with exit 1.
 pub async fn run_maintenance_fetch(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     config: &CompilerConfig,
     fetch: &FetchOnly,
 ) -> Result<MaintenanceFetchEnd, String> {
@@ -249,7 +249,7 @@ pub async fn run_maintenance_fetch(
 /// `Err` holds the reason when the run cannot read the hand-off, or cannot
 /// read or write the database.
 pub async fn run_maintenance_fetched(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     config: &CompilerConfig,
     fetch_dir: &std::path::Path,
 ) -> Result<MaintenanceEnd, String> {
@@ -275,7 +275,7 @@ pub struct MaintenanceEnd {
 /// the row leaves the list of that pass. The first database error stops the
 /// run.
 pub async fn run_maintenance(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     config: &CompilerConfig,
 ) -> Result<MaintenanceEnd, RegistryError> {
     let mut end = MaintenanceEnd::default();

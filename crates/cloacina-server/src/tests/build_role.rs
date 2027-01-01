@@ -34,7 +34,7 @@
 use super::support::{admin_database, all_migrations, make_tenant};
 use super::*;
 
-use cloacina::dal::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::database::DatabaseAdmin;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use diesel::connection::SimpleConnection;
@@ -136,7 +136,7 @@ async fn the_build_role_runs_every_query_of_a_compiler() {
         cloacina::Database::try_new_with_schema(TEST_DB_URL, "cloacina", 2, Some(&tenant))
             .expect("tenant database");
     let mut uploader = WorkflowRegistryImpl::new(
-        UnifiedRegistryStorage::new(tenant_admin_db.clone()),
+        PackageBlobStore::new(tenant_admin_db.clone()),
         tenant_admin_db.clone(),
     )
     .expect("registry");
@@ -149,11 +149,9 @@ async fn the_build_role_runs_every_query_of_a_compiler() {
     let url = build_url(&admin, &tenant).await;
     let build_db = cloacina::Database::try_new_with_schema(&url, "cloacina", 2, Some(&tenant))
         .expect("build database");
-    let registry = WorkflowRegistryImpl::new(
-        UnifiedRegistryStorage::new(build_db.clone()),
-        build_db.clone(),
-    )
-    .expect("registry");
+    let registry =
+        WorkflowRegistryImpl::new(PackageBlobStore::new(build_db.clone()), build_db.clone())
+            .expect("registry");
     let dal = cloacina::dal::DAL::new(build_db.clone());
 
     let outcome = async {

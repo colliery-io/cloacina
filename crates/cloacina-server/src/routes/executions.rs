@@ -25,7 +25,7 @@ use axum::{
 use tracing::{info, warn};
 
 use cloacina::Context;
-use cloacina::dal::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::dal::unified::workflow_execution::{ExecutionListFilter, IdPrefix, ListedExecution};
 use cloacina::executor::WorkflowExecutor;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
@@ -223,7 +223,7 @@ async fn refuse_before_the_run(
     name: &str,
     provided_ctx: Option<&serde_json::Map<String, serde_json::Value>>,
 ) -> Option<axum::response::Response> {
-    let storage = UnifiedRegistryStorage::new(tenant_db.clone());
+    let storage = PackageBlobStore::new(tenant_db.clone());
     let registry = WorkflowRegistryImpl::new(storage, tenant_db.clone()).ok()?;
     if let Some(refused) = refuse_not_installed(&registry, tenant_id, name).await {
         return Some(refused);
@@ -241,7 +241,7 @@ async fn refuse_before_the_run(
 
 /// Refuses a workflow that the registry of the tenant does not hold.
 async fn refuse_not_installed(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     tenant_id: &str,
     name: &str,
 ) -> Option<axum::response::Response> {
@@ -280,7 +280,7 @@ async fn refuse_not_installed(
 
 /// Refuses a paused workflow. A lookup that fails lets the request go on.
 async fn refuse_paused(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     name: &str,
 ) -> Option<axum::response::Response> {
     match registry.is_workflow_paused(name).await {
@@ -303,7 +303,7 @@ async fn refuse_paused(
 /// Refuses a context that does not agree with the declared params of the
 /// workflow.
 async fn refuse_undeclared_params(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     name: &str,
     provided_ctx: Option<&serde_json::Map<String, serde_json::Value>>,
 ) -> Option<axum::response::Response> {
@@ -503,7 +503,7 @@ pub(crate) async fn not_loaded_or_not_found(
         .resolve(tenant_id, &state.database)
         .await
     {
-        Ok(db) => match WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db) {
+        Ok(db) => match WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db) {
             Ok(registry) => {
                 load_error = registry.load_error_of_workflow(name).await.unwrap_or(None);
                 registry.workflow_exists(name).await.unwrap_or(true)
@@ -869,7 +869,7 @@ async fn execution_packages(
     tenant_db: cloacina::database::Database,
     execution_id: uuid::Uuid,
 ) -> Result<Vec<cloacina_api_types::ExecutionPackage>, cloacina::registry::error::RegistryError> {
-    let storage = cloacina::dal::UnifiedRegistryStorage::new(tenant_db.clone());
+    let storage = cloacina::dal::PackageBlobStore::new(tenant_db.clone());
     let registry =
         cloacina::registry::workflow_registry::WorkflowRegistryImpl::new(storage, tenant_db)?;
     Ok(registry
@@ -1396,7 +1396,7 @@ pub(crate) fn request_secret_bindings(
 /// the other checks of these routes do.
 pub(crate) async fn refuse_undeclared_bindings(
     tenant_db: &cloacina::Database,
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     name: &str,
     params: Option<&serde_json::Map<String, serde_json::Value>>,
 ) -> Option<axum::response::Response> {

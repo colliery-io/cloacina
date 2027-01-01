@@ -76,7 +76,7 @@ pub struct ReconcilerConfig {
 
     /// When true, the reconciler verifies the stored signature of each
     /// package before it loads it (CLOACINA-T-0571, CLOACINA-T-1062). The package
-    /// needs a `package_signatures` row for the tenant or the verification org.
+    /// needs a signature of a trusted key of the tenant or of the verification org.
     /// It also needs a live trusted key of one of them, and a signature that
     /// verifies. The reconciler does not load a package that fails.
     /// The upload route does the same check. This check also covers a package
@@ -1316,19 +1316,14 @@ impl RegistryReconciler {
         RegistryError,
     > {
         let hash = &version.package_hash;
-        let refusal = match self
+        let checked = self
             .registry
             .recheck_package_signature(hash, org_ids, trust)
-            .await?
-        {
-            Err(refusal) if REVOKE_REFUSAL_CODES.contains(&refusal.code) => refusal,
-            _ => return Ok(None),
-        };
-        let signer = self
-            .registry
-            .revoked_signer_of(hash, org_ids, trust)
             .await?;
-        Ok(signer.map(|signer_fingerprint| {
+        let Err(refusal) = checked else {
+            return Ok(None);
+        };
+        Ok(refusal.revoked_signer.clone().map(|signer_fingerprint| {
             let signature = crate::registry::traits::LoadSignature {
                 package_hash: hash.clone(),
                 signer_fingerprint,

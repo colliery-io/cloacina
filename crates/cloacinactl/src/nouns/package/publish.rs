@@ -35,6 +35,8 @@ pub(crate) async fn run(
     if let Some(key_file) = sign {
         super::sign::check_signing_key(key_file)?;
     }
+    // So does a version that the server refuses.
+    super::manifest::check_version(&super::manifest::read_manifest(dir)?)?;
 
     // Rust: cargo build. Python: lock the dependencies, and with --vendor
     // vendor them (CLOACINA-T-1048, CLOACINA-T-1073).
@@ -45,18 +47,8 @@ pub(crate) async fn run(
     let pkg_path = tmp.path().join("package.cloacina");
     // pack_to validates the Python layout before archiving, and records the
     // source from git (CLOACINA-T-1372), as `package pack` does.
-    let produced = super::pack::pack_to(dir, Some(&pkg_path), record_source)?;
-
-    // CLOACINA-T-1062: `--sign` signs the archive that was just built, on
-    // this machine, and the signature goes with the upload. With no `--sign`
-    // the upload has no signature.
-    let signature = match sign {
-        Some(key_file) => Some(super::sign::UploadSignature::Made(
-            super::sign::sign_archive(&produced, key_file)?,
-        )),
-        None => None,
-    };
-    super::upload::run(globals, &produced, signature).await
+    let produced = super::pack::pack_to(dir, Some(&pkg_path), sign, record_source).await?;
+    super::upload::run(globals, &produced).await
 }
 
 #[cfg(test)]
@@ -161,7 +153,7 @@ mod tests {
         let pkg = tmp.path().join("prices");
         write_package(&pkg, "workflow_name = \"prices\"\n", &how_to_module());
 
-        super::super::validate::run(&pkg, None).unwrap();
+        super::super::validate::run(&pkg, None).await.unwrap();
         super::super::pack::pack_to(
             &pkg,
             Some(&tmp.path().join("prices.cloacina")),
@@ -197,7 +189,9 @@ mod tests {
             let (server, _request) = upload_stub();
             for result in [
                 super::super::validate::run(&pkg, None),
-                super::super::pack::pack_to(&pkg, Some(&archive), RecordSource::Off).map(|_| ()),
+                super::super::pack::pack_to(&pkg, Some(&archive), None, RecordSource::Off)
+                    .await
+                    .map(|_| ()),
                 publish(&pkg, &server).await,
             ] {
                 match result {

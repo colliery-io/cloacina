@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cloacina::dal::unified::package_catalog::{PackageBlobStore, PackageIndex};
-use cloacina::dal::{DAL, UnifiedRegistryStorage};
+use cloacina::dal::{DAL, PackageBlobStore};
 use cloacina::database::Database;
 use cloacina::interact_on_backend;
 use cloacina::registry::traits::RegistryStorage;
@@ -349,7 +349,7 @@ async fn migration_120_and_a_prune_keep_the_stored_packages() {
         assert_eq!(pruned, [unused]);
         assert!(blobs.contains(&named).await.expect("contains"));
 
-        let archives = UnifiedRegistryStorage::new(storage.clients[0].clone());
+        let archives = PackageBlobStore::new(storage.clients[0].clone());
         for digit in [1, 2] {
             let id = uuid::Uuid::from_u128(digit).to_string();
             let old = archives.retrieve_binary(&id).await.expect("read");

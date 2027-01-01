@@ -27,12 +27,12 @@ use std::sync::Arc;
 
 use cloacina::Runtime;
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
-use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::reactor::endpoints::{EndpointRegistry, EndpointScope};
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina::registry::{PackageLoadMode, ReconcilerConfig, RegistryReconciler};
 
-type Registry = WorkflowRegistryImpl<UnifiedRegistryStorage>;
+type Registry = WorkflowRegistryImpl<PackageBlobStore>;
 
 /// A task `load` that says whose code ran.
 fn task(code_of: &str) -> String {
@@ -72,9 +72,8 @@ impl Tenant {
         pyo3::Python::initialize();
         cloacina_python::install();
         let db = cloacina::database::test_database().await;
-        let registry = || {
-            Registry::new(UnifiedRegistryStorage::new(db.clone()), db.clone()).expect("registry")
-        };
+        let registry =
+            || Registry::new(PackageBlobStore::new(db.clone()), db.clone()).expect("registry");
         let config = ReconcilerConfig {
             default_tenant_id: name.to_string(),
             package_load_mode: PackageLoadMode::InProcess,

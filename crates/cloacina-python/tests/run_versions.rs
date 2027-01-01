@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use cloacina::Context;
 use cloacina::dal::DAL;
-use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::executor::{WorkflowExecutor, WorkflowStatus};
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
@@ -167,9 +167,8 @@ entry_module = "{name}.tasks"
         fidius_core::package::pack_package(&source, Some(&archive)).unwrap();
 
         let db = self.runner.database();
-        let mut registry =
-            WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone())
-                .expect("registry");
+        let mut registry = WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone())
+            .expect("registry");
         let id = registry
             .register_workflow_package(std::fs::read(&archive).unwrap())
             .await

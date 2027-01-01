@@ -329,21 +329,20 @@ impl TestFixture {
     }
 
     /// Create a unified storage backend using this fixture's database (primary storage method)
-    pub fn create_storage(&self) -> cloacina::dal::UnifiedRegistryStorage {
-        cloacina::dal::UnifiedRegistryStorage::new(self.db.clone())
+    pub fn create_storage(&self) -> cloacina::dal::PackageBlobStore {
+        cloacina::dal::PackageBlobStore::new(self.db.clone())
     }
 
     /// Create a unified storage backend using this fixture's database
-    pub fn create_unified_storage(&self) -> cloacina::dal::UnifiedRegistryStorage {
-        cloacina::dal::UnifiedRegistryStorage::new(self.db.clone())
+    pub fn create_unified_storage(&self) -> cloacina::dal::PackageBlobStore {
+        cloacina::dal::PackageBlobStore::new(self.db.clone())
     }
 
     /// Create a filesystem storage backend for testing
-    pub fn create_filesystem_storage(&self) -> cloacina::dal::FilesystemRegistryStorage {
+    pub fn create_filesystem_storage(&self) -> cloacina::dal::FileBlobStore {
         let temp_dir =
             std::env::temp_dir().join(format!("cloacina_test_storage_{}", uuid::Uuid::new_v4()));
-        cloacina::dal::FilesystemRegistryStorage::new(temp_dir)
-            .expect("Failed to create filesystem storage")
+        cloacina::dal::FileBlobStore::new(temp_dir).expect("Failed to create filesystem storage")
     }
 
     /// Initialize the fixture with additional setup

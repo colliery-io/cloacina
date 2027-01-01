@@ -33,7 +33,6 @@ mod db_key_manager;
 pub mod fleet_secret;
 mod key_manager;
 pub mod ownership;
-mod package_signer;
 pub mod secret_grant;
 mod secret_resolver;
 mod secret_store;
@@ -49,9 +48,6 @@ pub use fleet_secret::{
     resolve_and_wrap_secrets, secret_aad, secret_ref_names, wrap_field_map,
 };
 pub use key_manager::{KeyError, KeyManager, PublicKeyExport, SigningKeyInfo, TrustedKeyInfo};
-pub use package_signer::{
-    DbPackageSigner, DetachedSignature, PackageSignError, PackageSignatureInfo, PackageSigner,
-};
 pub use secret_grant::{
     DeclaredSecretResolver, SecretGrant, SecretGrantMode, declared_secret_grant,
 };
@@ -67,12 +63,7 @@ pub use secret_store::{
     DataKeyState, SecretError, SecretMetadata, SecretStore, dek_associated_data,
     secret_associated_data,
 };
-pub use verification::{
-    SecurityConfig, SignatureSource, VerificationError, VerificationResult,
-    verify_detached_signature_for_orgs, verify_package, verify_package_bytes,
-    verify_package_bytes_for_orgs, verify_package_offline, verify_stored_signature_for_orgs,
-    verify_stored_signature_hash_for_orgs,
-};
+pub use verification::{Author, AuthorTrust, SecurityConfig, VerificationError};
 #[cfg(feature = "server-internal")]
 pub use workflow_secret::{
     WORKFLOW_SECRETS_DIR_ENV, WORKFLOW_SECRETS_ROOT, WorkflowSecretReadError, read_workflow_secret,

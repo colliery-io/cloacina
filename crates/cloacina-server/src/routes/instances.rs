@@ -44,7 +44,7 @@ use cloacina_api_types::{
 };
 
 use cloacina::CronEvaluator;
-use cloacina::dal::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::database::universal_types::UniversalTimestamp;
 use cloacina::models::schedule::{CronScheduleOptions, NewSchedule, Schedule};
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
@@ -247,7 +247,7 @@ pub async fn create_instance(
     // still be created for a workflow whose metadata is unavailable.
     let provided = body.params.as_ref().and_then(|v| v.as_object());
     {
-        let storage = UnifiedRegistryStorage::new(tenant_db.clone());
+        let storage = PackageBlobStore::new(tenant_db.clone());
         if let Ok(registry) = WorkflowRegistryImpl::new(storage, tenant_db.clone()) {
             match registry.get_workflow_declared_params(&name).await {
                 Ok(slots) if !slots.is_empty() => {

@@ -20,7 +20,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use cloacina::dal::{DAL, UnifiedRegistryStorage};
+use cloacina::dal::{DAL, PackageBlobStore};
 use cloacina::executor::WorkflowExecutor;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
@@ -29,9 +29,9 @@ use serde_json::Value;
 
 use crate::fixtures::get_or_init_fixture;
 
-pub(crate) fn registry(dal: &DAL) -> WorkflowRegistryImpl<UnifiedRegistryStorage> {
+pub(crate) fn registry(dal: &DAL) -> WorkflowRegistryImpl<PackageBlobStore> {
     let database = dal.database().clone();
-    WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(database.clone()), database).unwrap()
+    WorkflowRegistryImpl::new(PackageBlobStore::new(database.clone()), database).unwrap()
 }
 
 /// Stores `version` of a package whose workflow is `workflow`. It waits for

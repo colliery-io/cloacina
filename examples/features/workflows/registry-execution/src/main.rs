@@ -91,12 +91,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dal = cloacina::dal::DAL::new(database.clone());
 
     // Option 1: Database storage - stores binary data in workflow_registry table
-    let storage = cloacina::dal::UnifiedRegistryStorage::new(database.clone());
+    let storage = cloacina::dal::PackageBlobStore::new(database.clone());
 
     // Option 2: Filesystem storage - stores binary data as files
     // let storage_path = "/tmp/cloacina_demo_storage";
     // std::fs::create_dir_all(storage_path)?;
-    // let storage = Arc::new(cloacina::dal::FilesystemRegistryStorage::new(storage_path));
+    // let storage = Arc::new(cloacina::dal::FileBlobStore::new(storage_path));
 
     let mut registry_dal = dal.workflow_registry(storage);
 

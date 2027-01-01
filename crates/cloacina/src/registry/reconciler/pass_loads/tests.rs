@@ -22,10 +22,10 @@ use std::sync::Arc;
 
 use super::super::{PackageLoadMode, ReconcileResult, ReconcilerConfig, RegistryReconciler};
 use crate::Runtime;
-use crate::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use crate::dal::PackageBlobStore;
 use crate::registry::workflow_registry::WorkflowRegistryImpl;
 
-type Registry = WorkflowRegistryImpl<UnifiedRegistryStorage>;
+type Registry = WorkflowRegistryImpl<PackageBlobStore>;
 
 pub(in crate::registry::reconciler) struct Server {
     pub(in crate::registry::reconciler) db: crate::database::Database,
@@ -51,7 +51,7 @@ impl Server {
     }
 
     pub(in crate::registry::reconciler) fn registry(db: &crate::database::Database) -> Registry {
-        Registry::new(UnifiedRegistryStorage::new(db.clone()), db.clone()).expect("registry")
+        Registry::new(PackageBlobStore::new(db.clone()), db.clone()).expect("registry")
     }
 
     fn reconciler(db: &crate::database::Database) -> (RegistryReconciler, Arc<Runtime>) {

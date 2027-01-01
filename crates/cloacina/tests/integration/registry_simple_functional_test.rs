@@ -23,7 +23,7 @@ use serial_test::serial;
 use std::fs;
 
 use cloacina::database::Database;
-use cloacina::registry::storage::FilesystemRegistryStorage;
+use cloacina::dal::FileBlobStore;
 use cloacina::registry::traits::WorkflowRegistry;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use tempfile::TempDir;
@@ -39,13 +39,13 @@ async fn create_test_database() -> Database {
 }
 
 /// Helper to create a test filesystem storage
-fn create_test_storage() -> FilesystemRegistryStorage {
+fn create_test_storage() -> FileBlobStore {
     let temp_dir = TempDir::new().expect("Failed to create temp dir");
     let storage_path = temp_dir.path().to_path_buf();
     // Keep temp_dir alive for the duration of the test
     std::mem::forget(temp_dir);
 
-    FilesystemRegistryStorage::new(storage_path).expect("Failed to create filesystem storage")
+    FileBlobStore::new(storage_path).expect("Failed to create filesystem storage")
 }
 
 #[tokio::test]

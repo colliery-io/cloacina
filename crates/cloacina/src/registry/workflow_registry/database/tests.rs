@@ -17,14 +17,14 @@
 //! The unit tests of `database`.
 
 use super::*;
-use crate::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use crate::dal::PackageBlobStore;
 use crate::database::Database;
 use crate::registry::loader::package_loader::{PackageMetadata, TaskMetadata};
 
 #[cfg(feature = "sqlite")]
-async fn create_test_registry() -> WorkflowRegistryImpl<UnifiedRegistryStorage> {
+async fn create_test_registry() -> WorkflowRegistryImpl<PackageBlobStore> {
     let db = crate::database::test_database().await;
-    let storage = UnifiedRegistryStorage::new(db.clone());
+    let storage = PackageBlobStore::new(db.clone());
     WorkflowRegistryImpl::new(storage, db).unwrap()
 }
 
@@ -70,7 +70,7 @@ async fn test_get_compiled_data_for_target_is_version_and_triple_scoped() {
     use crate::registry::traits::WorkflowRegistry as _;
 
     let db = crate::database::test_database().await;
-    let storage = UnifiedRegistryStorage::new(db.clone());
+    let storage = PackageBlobStore::new(db.clone());
     let registry = WorkflowRegistryImpl::new(storage, db.clone()).unwrap();
 
     // A success package whose PRIMARY build is the compiler host's arch.
@@ -627,7 +627,7 @@ async fn test_delete_nonexistent_does_not_error() {
 /// Test helper: uploads a candidate and runs its build to `success`.
 #[cfg(feature = "sqlite")]
 async fn upload_and_build(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     name: &str,
     version: &str,
     hash: &str,
@@ -651,7 +651,7 @@ async fn upload_and_build(
 /// Test helper: `(superseded, build_status)` of a row, read with no filter.
 #[cfg(feature = "sqlite")]
 async fn row_state(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     name: &str,
     id: Uuid,
 ) -> (bool, String) {
@@ -668,7 +668,7 @@ async fn row_state(
 /// Test helper: `build_error` of a row, read with no filter.
 #[cfg(feature = "sqlite")]
 async fn build_error_of(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     name: &str,
     id: Uuid,
 ) -> Option<String> {
@@ -685,7 +685,7 @@ async fn build_error_of(
 /// Test helper: `load_error` of a row, read with no filter.
 #[cfg(feature = "sqlite")]
 async fn load_error_of(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     name: &str,
     id: Uuid,
 ) -> Option<String> {
@@ -1635,10 +1635,7 @@ async fn a_return_to_the_earlier_version_after_a_refused_load() {
 
 /// Runs statements on the SQLite database of the registry.
 #[cfg(feature = "sqlite")]
-async fn sqlite_batch(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
-    statements: &'static str,
-) {
+async fn sqlite_batch(registry: &WorkflowRegistryImpl<PackageBlobStore>, statements: &'static str) {
     use diesel::connection::SimpleConnection as _;
     let conn = registry.database.get_sqlite_connection().await.unwrap();
     conn.interact(move |conn| conn.batch_execute(statements))
@@ -1800,7 +1797,7 @@ async fn an_activation_on_sqlite_waits_for_another_writer() {
     let db = Database::new(&format!("sqlite://{}", file.display()), "", 5);
     db.run_migrations().await.expect("migrations");
     let registry =
-        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone()).unwrap();
+        WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone()).unwrap();
     upload_and_build(&registry, "pkg-busy", "1", "hash-1").await;
     upload_and_build(&registry, "pkg-busy", "2", "hash-2").await;
 
@@ -1835,7 +1832,7 @@ async fn a_claim_on_sqlite_waits_for_another_writer() {
     let db = Database::new(&url, "", 5);
     db.run_migrations().await.expect("migrations");
     let registry =
-        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone()).unwrap();
+        WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone()).unwrap();
     let reg_id = Uuid::new_v4().to_string();
     for n in 0..CLAIMS {
         registry
@@ -2373,10 +2370,7 @@ async fn maintenance_build_limits_lists_the_packages_due_for_a_check() {
 
 /// Test helper: `(fetch_failures, fetch_retry_at is set)` of a row.
 #[cfg(feature = "sqlite")]
-async fn fetch_state(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
-    id: Uuid,
-) -> (i32, bool) {
+async fn fetch_state(registry: &WorkflowRegistryImpl<PackageBlobStore>, id: Uuid) -> (i32, bool) {
     use crate::database::schema::unified::workflow_packages;
     use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
     let pid = UniversalUuid(id);
@@ -2425,7 +2419,7 @@ async fn a_package_waiting_for_its_next_fetch_try_is_not_due() {
     let checked = upload_and_build(&registry, "checked", "1", "h-checked").await;
     let marked = upload_and_build(&registry, "marked", "1", "h-marked").await;
     async fn listed(
-        registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+        registry: &WorkflowRegistryImpl<PackageBlobStore>,
     ) -> std::collections::HashMap<Uuid, u32> {
         registry
             .list_packages_to_check_interface(10)

@@ -33,13 +33,13 @@ use std::time::Duration;
 
 use cloacina::Runtime;
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
-use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::reactor::endpoints::EndpointRegistry;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina::registry::{PackageLoadMode, ReconcilerConfig, RegistryReconciler};
 use cloacina_compiler::{BuildOutcome, BuildRlimits, CompilerConfig};
 
-type Registry = WorkflowRegistryImpl<UnifiedRegistryStorage>;
+type Registry = WorkflowRegistryImpl<PackageBlobStore>;
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -183,7 +183,7 @@ async fn a_python_graph_with_a_sequential_manifest_runs_sequential_in_process() 
     let home = tempfile::TempDir::new().unwrap();
     let db = cloacina::database::test_database().await;
     let mut registry =
-        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db).expect("registry");
+        WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db).expect("registry");
     let id = build_and_record(
         &mut registry,
         pack_dir(stage.path()),

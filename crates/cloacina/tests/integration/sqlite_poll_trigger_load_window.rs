@@ -30,7 +30,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use cloacina::dal::{DAL, UnifiedRegistryStorage};
+use cloacina::dal::{DAL, PackageBlobStore};
 use cloacina::models::schedule::NewSchedule;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
@@ -360,7 +360,7 @@ async fn sqlite_a_package_whose_poll_trigger_fires_at_once_gets_its_run() {
     let db = runner.database().clone();
     let dal = DAL::new(db.clone());
 
-    let mut writer = WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone())
+    let mut writer = WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone())
         .expect("registry");
     let package_id = writer
         .register_workflow_package(fixture_archive())

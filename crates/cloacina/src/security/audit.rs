@@ -46,10 +46,6 @@ pub mod events {
     pub(crate) const PACKAGE_LOAD_SUCCESS: &str = "package.load.success";
     /// Package load failure event type.
     pub(crate) const PACKAGE_LOAD_FAILURE: &str = "package.load.failure";
-    /// Package signed event type.
-    pub(crate) const PACKAGE_SIGNED: &str = "package.signed";
-    /// Package sign failure event type.
-    pub(crate) const PACKAGE_SIGN_FAILURE: &str = "package.sign.failure";
 
     /// Signing key created event type.
     pub(crate) const KEY_SIGNING_CREATED: &str = "key.signing.created";
@@ -279,27 +275,6 @@ pub(crate) fn log_trust_acl_operation_failed(
         child_org_id = %child_org,
         failure_reason = failure_reason(error),
         "Trust ACL operation failed"
-    );
-}
-
-/// Logs the signature of a package.
-pub(crate) fn log_package_signed(package_path: &str, package_hash: &str, key_fingerprint: &str) {
-    tracing::info!(
-        event_type = events::PACKAGE_SIGNED,
-        package_path = %package_path,
-        package_hash = %package_hash,
-        key_fingerprint = %key_fingerprint,
-        "Package signed"
-    );
-}
-
-/// Logs a failure to sign a package.
-pub(crate) fn log_package_sign_failed(package_path: &str, error: &str) {
-    tracing::error!(
-        event_type = events::PACKAGE_SIGN_FAILURE,
-        package_path = %package_path,
-        error = %error,
-        "Package signing failed"
     );
 }
 
@@ -774,27 +749,6 @@ mod tests {
         assert!(output.contains(events::KEY_TRUST_ACL_REVOKED));
         assert!(output.contains("parent_org_id"));
         assert!(output.contains("child_org_id"));
-    }
-
-    #[test]
-    fn test_log_package_signed() {
-        let output = with_captured_logs(|| {
-            log_package_signed("/tmp/pkg.tar.gz", "hash_abc", "fp_signer");
-        });
-        assert!(output.contains(events::PACKAGE_SIGNED));
-        assert!(output.contains("/tmp/pkg.tar.gz"));
-        assert!(output.contains("hash_abc"));
-        assert!(output.contains("fp_signer"));
-    }
-
-    #[test]
-    fn test_log_package_sign_failed() {
-        let output = with_captured_logs(|| {
-            log_package_sign_failed("/tmp/bad.tar.gz", "key not found");
-        });
-        assert!(output.contains(events::PACKAGE_SIGN_FAILURE));
-        assert!(output.contains("/tmp/bad.tar.gz"));
-        assert!(output.contains("key not found"));
     }
 
     #[test]

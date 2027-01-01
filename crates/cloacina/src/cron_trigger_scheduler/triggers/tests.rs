@@ -1602,11 +1602,11 @@ mod trigger_cursor {
 
     fn registry(
         h: &Harness,
-    ) -> crate::registry::workflow_registry::WorkflowRegistryImpl<crate::dal::UnifiedRegistryStorage>
+    ) -> crate::registry::workflow_registry::WorkflowRegistryImpl<crate::dal::PackageBlobStore>
     {
         let database = h.runner.dal().database().clone();
         crate::registry::workflow_registry::WorkflowRegistryImpl::new(
-            crate::dal::UnifiedRegistryStorage::new(database.clone()),
+            crate::dal::PackageBlobStore::new(database.clone()),
             database,
         )
         .expect("registry")
@@ -1860,7 +1860,7 @@ mod trigger_cursor {
                 let database = database.clone();
                 async move {
                     crate::registry::workflow_registry::WorkflowRegistryImpl::new(
-                        crate::dal::UnifiedRegistryStorage::new(database.clone()),
+                        crate::dal::PackageBlobStore::new(database.clone()),
                         database,
                     )
                     .expect("registry")

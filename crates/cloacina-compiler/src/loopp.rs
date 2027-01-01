@@ -21,7 +21,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
@@ -58,7 +58,7 @@ pub(crate) fn timed_out_reason(elapsed: std::time::Duration) -> String {
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run_build_with_heartbeat(
-    registry: Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>,
+    registry: Arc<WorkflowRegistryImpl<PackageBlobStore>>,
     package_id: uuid::Uuid,
     config: &CompilerConfig,
     on_timeout: OnTimeout,
@@ -216,7 +216,7 @@ const DESCRIBE_PASS_BATCH: i64 = 5;
 /// gets `describe_error` with the reason. This compiler version does not try
 /// that package again.
 pub async fn describe_pass(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     config: &CompilerConfig,
 ) -> usize {
     match try_describe_pass(registry, config).await {
@@ -243,7 +243,7 @@ pub(crate) struct PassError {
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) async fn try_describe_pass(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     config: &CompilerConfig,
 ) -> Result<usize, PassError> {
     let packages = registry
@@ -352,7 +352,7 @@ fn fetch_retry_delay(failures: u32) -> std::time::Duration {
 /// a new publish, with the reason and the step. The pass checks each row
 /// once for each interface version, across restarts and replicas.
 pub async fn interface_pass(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     config: &CompilerConfig,
 ) -> usize {
     match try_interface_pass(registry, config).await {
@@ -367,7 +367,7 @@ pub async fn interface_pass(
 /// [`interface_pass`], which returns the first database error.
 /// `--maintenance` ends with exit 1 on it (CLOACINA-T-1408).
 pub(crate) async fn try_interface_pass(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     config: &CompilerConfig,
 ) -> Result<usize, PassError> {
     let packages = registry
@@ -395,7 +395,7 @@ pub(crate) async fn try_interface_pass(
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn check_interface(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     package: &cloacina::registry::workflow_registry::InterfaceCheck,
     config: &CompilerConfig,
 ) -> Result<(), cloacina::registry::RegistryError> {
@@ -559,7 +559,7 @@ async fn check_interface(
 /// package as needing a new publish, with the reason and the step to fix the
 /// source.
 async fn fetch_failed(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     package: &cloacina::registry::workflow_registry::InterfaceCheck,
     built_for: Option<u32>,
     reason: &str,
@@ -632,7 +632,7 @@ impl SchemaWatch {
     /// failure with a different cause return at once.
     async fn wait_while_gone(
         &self,
-        registry: &Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>,
+        registry: &Arc<WorkflowRegistryImpl<PackageBlobStore>>,
         shutdown: &CancellationToken,
     ) {
         let Some(schema) = self.database.schema() else {
@@ -665,7 +665,7 @@ impl SchemaWatch {
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run(
-    registry: Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>,
+    registry: Arc<WorkflowRegistryImpl<PackageBlobStore>>,
     schema_watch: SchemaWatch,
     config: CompilerConfig,
     shutdown: CancellationToken,
@@ -766,7 +766,7 @@ pub(crate) async fn run(
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run_per_target(
-    registry: Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>,
+    registry: Arc<WorkflowRegistryImpl<PackageBlobStore>>,
     schema_watch: SchemaWatch,
     config: CompilerConfig,
     shutdown: CancellationToken,

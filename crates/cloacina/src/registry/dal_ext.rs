@@ -39,10 +39,7 @@ pub trait RegistryDal {
     ///
     /// Panics if the function cannot create the workflow registry.
     /// Use [`try_workflow_registry`](Self::try_workflow_registry) for fallible construction.
-    fn workflow_registry<S: RegistryStorage + 'static>(
-        &self,
-        storage: S,
-    ) -> WorkflowRegistryImpl<S>;
+    fn workflow_registry<S: RegistryStorage>(&self, storage: S) -> WorkflowRegistryImpl<S>;
 
     /// Creates a workflow registry implementation with the given storage backend.
     ///
@@ -55,22 +52,19 @@ pub trait RegistryDal {
     /// # Errors
     ///
     /// Returns an error if the function cannot initialize the workflow registry.
-    fn try_workflow_registry<S: RegistryStorage + 'static>(
+    fn try_workflow_registry<S: RegistryStorage>(
         &self,
         storage: S,
     ) -> Result<WorkflowRegistryImpl<S>, RegistryError>;
 }
 
 impl RegistryDal for DAL {
-    fn workflow_registry<S: RegistryStorage + 'static>(
-        &self,
-        storage: S,
-    ) -> WorkflowRegistryImpl<S> {
+    fn workflow_registry<S: RegistryStorage>(&self, storage: S) -> WorkflowRegistryImpl<S> {
         self.try_workflow_registry(storage)
             .expect("Failed to create workflow registry")
     }
 
-    fn try_workflow_registry<S: RegistryStorage + 'static>(
+    fn try_workflow_registry<S: RegistryStorage>(
         &self,
         storage: S,
     ) -> Result<WorkflowRegistryImpl<S>, RegistryError> {

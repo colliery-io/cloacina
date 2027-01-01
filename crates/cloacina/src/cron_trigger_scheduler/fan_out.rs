@@ -31,7 +31,7 @@
 use super::Scheduler;
 use super::triggers::KEPT_FIRE_CHECK_INTERVAL;
 use crate::context::Context;
-use crate::dal::UnifiedRegistryStorage;
+use crate::dal::PackageBlobStore;
 use crate::database::universal_types::UniversalUuid;
 use crate::error::{ContextError, ValidationError};
 use crate::execution_planner::{RunPriority, is_held_by_pause};
@@ -275,7 +275,7 @@ impl Scheduler {
     /// The workflows that subscribe to the trigger, in each package in service.
     async fn trigger_subscribers(&self, trigger_name: &str) -> Result<Vec<String>, RegistryError> {
         let database = self.dal.database();
-        let storage = UnifiedRegistryStorage::new(database.clone());
+        let storage = PackageBlobStore::new(database.clone());
         WorkflowRegistryImpl::new(storage, database.clone())?
             .find_trigger_subscribers(trigger_name)
             .await

@@ -23,7 +23,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use cloacina::UniversalUuid;
-use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::packaging::build_child::{
     ChildPolicy, ChildStep, build_child_command, kill_child_group,
 };
@@ -126,7 +126,7 @@ struct CargoBuildSuccess {
 /// build step of the package language. It returns the cdylib bytes, or the
 /// end of the error output. The bytes are empty for a pure Python package.
 pub async fn execute_build(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     package_id: uuid::Uuid,
     config: &CompilerConfig,
 ) -> BuildOutcome {
@@ -262,7 +262,7 @@ struct BuiltPackage<'a> {
 /// a Python package that uses `cloaca.WorkflowBuilder` (CLOACINA-T-1731). A
 /// version that is in service already keeps its document.
 async fn describe_stored(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     meta: &cloacina::registry::types::WorkflowMetadata,
     new_version: bool,
     built: BuiltPackage<'_>,
@@ -362,7 +362,7 @@ fn parse_source(
 /// parse, as a build does. An `Err` holds the reason that the package has
 /// no description.
 pub(crate) async fn describe_existing(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     package_id: uuid::Uuid,
     config: &CompilerConfig,
 ) -> Result<PackageDescription, String> {
@@ -468,7 +468,7 @@ pub(crate) struct Unpacked {
 /// Read the source of `package_id` and unpack it. The build and the fetch
 /// step (CLOACINA-T-1484) start here.
 pub(crate) async fn unpack_claimed(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     package_id: uuid::Uuid,
     config: &CompilerConfig,
 ) -> Result<Unpacked, String> {
@@ -560,7 +560,7 @@ fn mark_source_as_new(dir: &Path) -> std::io::Result<()> {
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn run_build(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     package_id: uuid::Uuid,
     config: &CompilerConfig,
 ) -> Result<BuildParts, BuildError> {
@@ -964,7 +964,7 @@ async fn run_build(
 /// platform of its settings.
 #[allow(clippy::too_many_arguments)]
 async fn vendor_python_dependencies(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     package_id: uuid::Uuid,
     package_name: &str,
     version: &str,

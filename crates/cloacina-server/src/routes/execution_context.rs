@@ -288,7 +288,7 @@ impl Redactor {
     ) -> Result<Self, String> {
         let mut redactor = Self::default();
 
-        let storage = cloacina::dal::UnifiedRegistryStorage::new(tenant_db.clone());
+        let storage = cloacina::dal::PackageBlobStore::new(tenant_db.clone());
         match cloacina::registry::workflow_registry::WorkflowRegistryImpl::new(
             storage,
             tenant_db.clone(),

@@ -15,7 +15,7 @@
  */
 
 //! `cloacinactl package pack`: archive a package folder into a `.cloacina`
-//! file, record its git source, and with `--sign` sign it.
+//! file, record its git source, and with `--sign` put a signature in it.
 
 use std::path::{Path, PathBuf};
 
@@ -32,20 +32,13 @@ pub(crate) enum RecordSource {
     Off,
 }
 
-pub(crate) fn run(
+pub(crate) async fn run(
     dir: &Path,
     out: Option<&Path>,
     sign: Option<&Path>,
     record_source: RecordSource,
 ) -> Result<(), CliError> {
-    let produced = pack_to(dir, out, record_source)?;
-    // CLOACINA-T-1062: `--sign` writes the signature beside the archive
-    // (`<archive>.sig`). `package upload` sends it with the archive. The
-    // archive's path stays the one line on stdout.
-    if let Some(key_file) = sign {
-        let signature = super::sign::sign_archive_to_file(&produced, key_file)?;
-        eprintln!("signature: {}", signature.display());
-    }
+    let produced = pack_to(dir, out, sign, record_source).await?;
     println!("{}", produced.display());
     Ok(())
 }
@@ -63,18 +56,24 @@ pub(crate) fn run(
 /// checkout gets `[metadata] source` in the `package.toml` of the archive. So
 /// the content hash and the signature cover it. When the author wrote a
 /// `source` in `package.toml`, the function keeps it with no change.
-pub(crate) fn pack_to(
+///
+/// CLOACINA-T-1780: with the key file `sign`, the archive has the signature of
+/// its files. The archive passes the checks of the server before the function
+/// writes it to `out`. So a refused package leaves no archive.
+pub(crate) async fn pack_to(
     dir: &Path,
     out: Option<&Path>,
+    sign: Option<&Path>,
     record_source: RecordSource,
 ) -> Result<PathBuf, CliError> {
-    let meta = manifest::read_metadata(dir)?;
+    let source = manifest::read_manifest(dir)?;
+    manifest::check_version(&source)?;
+    let (name, meta) = (source.package.name, source.metadata);
     let lang = manifest::language(&meta)?;
     match lang {
         PackageLanguage::Python => {
             manifest::validate_python_layout(dir, &meta)?;
             // CLOACINA-T-1048: the Python version and the vendored platforms.
-            let name = manifest::read_manifest(dir)?.package.name;
             manifest::validate_python_env(dir, &name, &meta, None)?;
             // CLOACINA-T-1073: dependencies ship as a lock file for the
             // compiler, or in vendor/.
@@ -113,11 +112,35 @@ pub(crate) fn pack_to(
         )
         .map_err(|e| CliError::UserError(format!("write resolved manifest: {e}")))?;
     }
+    let pack_failed = |e| CliError::UserError(format!("pack_package failed: {e}"));
+    if let Some(key_file) = sign {
+        // What `pack_package` adds must be there before the signature.
+        fidius_core::package::prepare_package(stage.path()).map_err(pack_failed)?;
+        super::sign::sign_folder(stage.path(), key_file)?;
+    }
+    let header = fidius_core::package::load_manifest_untyped(stage.path())
+        .map_err(pack_failed)?
+        .package;
+    let file_name = format!("{}-{}.{}", header.name, header.version, header.extension());
+    let work = tempfile::tempdir().map_err(CliError::Io)?;
+    let packed = fidius_core::package::pack_package(stage.path(), Some(&work.path().join("a")))
+        .map_err(pack_failed)?
+        .path;
+    check_archive(&packed).await?;
     // With no `out`, the archive goes to the current directory.
-    let produced = fidius_core::package::pack_package(stage.path(), out)
-        .map_err(|e| CliError::UserError(format!("pack_package failed: {e}")))?;
+    let out = out.map_or_else(|| PathBuf::from(file_name), Path::to_path_buf);
+    std::fs::copy(&packed, &out)
+        .map_err(|e| CliError::UserError(format!("cannot write {}: {e}", out.display())))?;
+    Ok(out)
+}
 
-    Ok(produced.path)
+/// The checks of the server at an upload, on this machine: an author finds the
+/// error before the upload (CLOACINA-T-1780).
+pub(crate) async fn check_archive(archive: &Path) -> Result<(), CliError> {
+    let bytes = std::fs::read(archive).map_err(CliError::Io)?;
+    cloacina::registry::workflow_registry::check_archive(bytes)
+        .await
+        .map_err(|e| CliError::UserError(e.to_string()))
 }
 
 /// Put `source` in `[metadata]` of the resolved manifest, unless the manifest
@@ -218,10 +241,10 @@ mod tests {
     }
 
     /// Pack `dir` and read `[metadata] source` back from the archive.
-    fn packed_source(dir: &Path, record: RecordSource) -> Option<PackageSource> {
+    async fn packed_source(dir: &Path, record: RecordSource) -> Option<PackageSource> {
         let out_dir = tempfile::tempdir().unwrap();
         let archive = out_dir.path().join("pkg.cloacina");
-        let produced = pack_to(dir, Some(&archive), record).unwrap();
+        let produced = pack_to(dir, Some(&archive), None, record).await.unwrap();
         let extract = out_dir.path().join("x");
         std::fs::create_dir_all(&extract).unwrap();
         let source_dir =
@@ -232,11 +255,11 @@ mod tests {
             .source
     }
 
-    #[test]
-    fn a_clean_checkout_records_remote_commit_and_path() {
+    #[tokio::test]
+    async fn a_clean_checkout_records_remote_commit_and_path() {
         for lang in [ScaffoldLang::Rust, ScaffoldLang::Python] {
             let (repo, dir) = repo_with_package(lang, "");
-            let source = packed_source(&dir, RecordSource::FromGit).unwrap();
+            let source = packed_source(&dir, RecordSource::FromGit).await.unwrap();
             assert_eq!(
                 source.repository.as_deref(),
                 Some("https://git.example.com/team/jobs.git"),
@@ -248,32 +271,32 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_package_in_a_subfolder_records_its_path() {
+    #[tokio::test]
+    async fn a_package_in_a_subfolder_records_its_path() {
         for lang in [ScaffoldLang::Rust, ScaffoldLang::Python] {
             let (_repo, dir) = repo_with_package(lang, "packages/jobs");
-            let source = packed_source(&dir, RecordSource::FromGit).unwrap();
+            let source = packed_source(&dir, RecordSource::FromGit).await.unwrap();
             assert_eq!(source.path.as_deref(), Some("packages/jobs"));
             assert_eq!(source.dirty, Some(false));
         }
     }
 
-    #[test]
-    fn uncommitted_changes_mark_the_package_dirty() {
+    #[tokio::test]
+    async fn uncommitted_changes_mark_the_package_dirty() {
         for lang in [ScaffoldLang::Rust, ScaffoldLang::Python] {
             let (_repo, dir) = repo_with_package(lang, "packages/jobs");
             let manifest = dir.join("package.toml");
             let text = std::fs::read_to_string(&manifest).unwrap();
             std::fs::write(&manifest, format!("{text}\n# changed\n")).unwrap();
-            let source = packed_source(&dir, RecordSource::FromGit).unwrap();
+            let source = packed_source(&dir, RecordSource::FromGit).await.unwrap();
             assert_eq!(source.dirty, Some(true));
         }
     }
 
-    #[test]
-    fn no_source_flag_and_a_folder_outside_git_record_none() {
+    #[tokio::test]
+    async fn no_source_flag_and_a_folder_outside_git_record_none() {
         let (_repo, dir) = repo_with_package(ScaffoldLang::Python, "packages/jobs");
-        assert_eq!(packed_source(&dir, RecordSource::Off), None);
+        assert_eq!(packed_source(&dir, RecordSource::Off).await, None);
 
         let plain = tempfile::tempdir().unwrap();
         let dir = plain.path().join("jobs");
@@ -285,12 +308,12 @@ mod tests {
         )
         .unwrap();
         if super::super::source::read_git_source(&dir).is_none() {
-            assert_eq!(packed_source(&dir, RecordSource::FromGit), None);
+            assert_eq!(packed_source(&dir, RecordSource::FromGit).await, None);
         }
     }
 
-    #[test]
-    fn a_source_written_by_hand_is_kept() {
+    #[tokio::test]
+    async fn a_source_written_by_hand_is_kept() {
         let (_repo, dir) = repo_with_package(ScaffoldLang::Python, "packages/jobs");
         let manifest = dir.join("package.toml");
         let text = std::fs::read_to_string(&manifest).unwrap();
@@ -300,7 +323,7 @@ mod tests {
             1,
         );
         std::fs::write(&manifest, text).unwrap();
-        let source = packed_source(&dir, RecordSource::FromGit).unwrap();
+        let source = packed_source(&dir, RecordSource::FromGit).await.unwrap();
         assert_eq!(
             source,
             PackageSource {
@@ -313,8 +336,8 @@ mod tests {
     /// CLOACINA-T-1506: a Rust package whose `Cargo.toml` version differs
     /// from its `package.toml` version does not pack. The error names both
     /// files and both versions.
-    #[test]
-    fn a_rust_package_with_two_versions_does_not_pack() {
+    #[tokio::test]
+    async fn a_rust_package_with_two_versions_does_not_pack() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("jobs");
         crate::nouns::package::new::run(
@@ -334,7 +357,8 @@ mod tests {
         .unwrap();
 
         let archive = tmp.path().join("pkg.cloacina");
-        let err = pack_to(&dir, Some(&archive), RecordSource::Off)
+        let err = pack_to(&dir, Some(&archive), None, RecordSource::Off)
+            .await
             .unwrap_err()
             .to_string();
         for part in ["Cargo.toml", "package.toml", "0.2.0", "0.1.0"] {
@@ -376,11 +400,12 @@ mod tests {
 
     /// CLOACINA-T-1611: a path dependency that leaves the package folder
     /// does not pack. The archive would not hold the crate.
-    #[test]
-    fn a_path_dependency_outside_the_package_folder_does_not_pack() {
+    #[tokio::test]
+    async fn a_path_dependency_outside_the_package_folder_does_not_pack() {
         let (tmp, dir) = package_with_provider("../provider");
         let archive = tmp.path().join("pkg.cloacina");
-        let err = pack_to(&dir, Some(&archive), RecordSource::Off)
+        let err = pack_to(&dir, Some(&archive), None, RecordSource::Off)
+            .await
             .unwrap_err()
             .to_string();
         for part in ["`provider`", "../provider", "outside the package folder"] {
@@ -393,8 +418,8 @@ mod tests {
     /// They refuse a relative provider path of `package.toml`. They refuse a
     /// path dependency that leaves the folder. They refuse a key of a
     /// `[workspace]` above the folder.
-    #[test]
-    fn validate_pack_and_build_refuse_what_the_archive_does_not_hold() {
+    #[tokio::test]
+    async fn validate_pack_and_build_refuse_what_the_archive_does_not_hold() {
         let changes: [(&str, &str, &str); 3] = [
             (
                 "package.toml",
@@ -415,8 +440,10 @@ mod tests {
 
             let archive = tmp.path().join("pkg.cloacina");
             for result in [
-                crate::nouns::package::validate::run(&dir, None),
-                pack_to(&dir, Some(&archive), RecordSource::Off).map(drop),
+                crate::nouns::package::validate::run(&dir, None).await,
+                pack_to(&dir, Some(&archive), None, RecordSource::Off)
+                    .await
+                    .map(drop),
                 crate::nouns::package::build::run(&dir, false, &Default::default()),
             ] {
                 let err = result.expect_err(added).to_string();
@@ -430,13 +457,15 @@ mod tests {
     /// The archive holds a copy of the folder that the link names, so a path
     /// dependency through the link builds on the server.
     #[cfg(unix)]
-    #[test]
-    fn a_symbolic_link_in_the_package_folder_is_packed_as_a_copy() {
+    #[tokio::test]
+    async fn a_symbolic_link_in_the_package_folder_is_packed_as_a_copy() {
         let (tmp, dir) = package_with_provider("provider");
         std::os::unix::fs::symlink("../provider", dir.join("provider")).unwrap();
 
         let archive = tmp.path().join("pkg.cloacina");
-        let produced = pack_to(&dir, Some(&archive), RecordSource::Off).unwrap();
+        let produced = pack_to(&dir, Some(&archive), None, RecordSource::Off)
+            .await
+            .unwrap();
         let extract = tmp.path().join("x");
         std::fs::create_dir_all(&extract).unwrap();
         let unpacked =
@@ -452,8 +481,8 @@ mod tests {
     }
 
     /// CLOACINA-T-1506: a Rust package whose two versions agree packs.
-    #[test]
-    fn a_rust_package_with_one_version_packs() {
+    #[tokio::test]
+    async fn a_rust_package_with_one_version_packs() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("jobs");
         crate::nouns::package::new::run(
@@ -464,7 +493,9 @@ mod tests {
         )
         .unwrap();
         let archive = tmp.path().join("pkg.cloacina");
-        pack_to(&dir, Some(&archive), RecordSource::Off).unwrap();
+        pack_to(&dir, Some(&archive), None, RecordSource::Off)
+            .await
+            .unwrap();
         assert!(archive.exists());
     }
 }

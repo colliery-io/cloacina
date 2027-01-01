@@ -25,10 +25,13 @@ use axum::{
 };
 use tracing::{info, warn};
 
-use cloacina::dal::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
+use cloacina::registry::error::RegistryError;
 use cloacina::registry::traits::WorkflowRegistry;
-use cloacina::registry::workflow_registry::{PackageVersionDelete, WorkflowRegistryImpl};
-use cloacina::security::audit;
+use cloacina::registry::workflow_registry::{
+    PackageVersionDelete, PublishedPackage, WorkflowRegistryImpl,
+};
+use cloacina::security::{AuthorTrust, audit};
 use cloacina_api_types::{
     ListResponse, ListWorkflowsQuery, PackageNeedingNewBuild, TenantListResponse,
     WorkflowDeletedResponse, WorkflowDetail, WorkflowPauseResponse, WorkflowSourceFile,
@@ -49,19 +52,19 @@ use crate::routes::pending_reason::pending_reason_of;
     post,
     path = "/v1/tenants/{tenant_id}/workflows",
     summary = "Upload a workflow package",
-    description = "A multipart upload of a `.cloacina` package, with its detached signature when the server requires signed packages. The compiler builds it after the upload; the package runs once the build succeeds.",
+    description = "A multipart upload of a `.cloacina` package. A signed package has the signature of its author in the archive, as the file `package.sig`. The compiler builds it after the upload; the package runs once the build succeeds.",
     tag = "workflows",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     request_body(
         content = crate::openapi::PackageUploadForm,
         content_type = "multipart/form-data",
-        description = "The `file` field is the .cloacina package. The optional `signature` field is its detached signature; a server that requires signed packages refuses an upload without it"
+        description = "The `file` field is the .cloacina package. The server refuses an upload with a `signature` field: `cloacinactl` 0.16.0 and later write the signature into the archive."
     ),
     responses(
         (status = 201, description = "Package registered", body = WorkflowUploadedResponse),
-        (status = 400, description = "The package or the multipart body is not valid, the signature is not a detached signature, or the registry refused the package. Codes: `invalid_request`, `malformed_signature`, `python_dependencies_not_locked`, `dirty_package`, `build_limits_refused`, `upload_failed`. `dirty_package`: the tenant's setting `refuse_dirty_packages` is on and the package's `[metadata] source` has `dirty = true`. `build_limits_refused`: the package's `[metadata.build]` asks for more than the server's cap, or a build request above its limit; the message names the value and the cap.", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "The package or the multipart body is not valid, or the registry refused the package. Codes: `invalid_request`, `signature_field_removed`, `malformed_signature`, `version_not_semver`, `version_from_old_release`, `python_dependencies_not_locked`, `dirty_package`, `build_limits_refused`, `upload_failed`. `signature_field_removed`: the upload has a `signature` field; sign the package with `cloacinactl` 0.16.0 or later. `malformed_signature`: the file `package.sig` of the archive is not a signature. `version_not_semver`: the version of the package is not a semantic version. `version_from_old_release`: a release before 0.16.0 stored this version, and its number cannot be used again. `dirty_package`: the tenant's setting `refuse_dirty_packages` is on and the package's `[metadata] source` has `dirty = true`. `build_limits_refused`: the package's `[metadata.build]` asks for more than the server's cap, or a build request above its limit; the message names the value and the cap.", body = cloacina_api_types::ErrorBody),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "The key may not publish here, or the signature check refused the upload. Codes: `tenant_access_denied`, `insufficient_permissions`, `invalid_signature`, `package_tampered`, `signature_required`, `signature_verification_error`, `signer_revoked`, `untrusted_signer`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key may not publish here, or the check of the author refused the package. Codes: `tenant_access_denied`, `insufficient_permissions`, `signature_required`, `signer_revoked`, `untrusted_signer`.", body = cloacina_api_types::ErrorBody),
         (status = 413, description = "The package is larger than the upload limit (`--max-package-bytes`). Codes: `package_too_large`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
@@ -90,20 +93,17 @@ pub async fn upload_workflow(
         return package_too_large(Some(size), limit).into_response();
     }
 
-    // Extract the file and the signature from multipart
-    let UploadFields {
-        file: package_data,
-        signature: signature_field,
-    } = match extract_upload_fields(&mut multipart).await {
-        Ok(fields) => fields,
+    let package_data = match extract_package(&mut multipart).await {
+        Ok(data) => data,
         Err(UploadFieldError::TooLarge) => {
             return package_too_large(declared, limit).into_response();
         }
         Err(UploadFieldError::Invalid(msg)) => {
             return ApiError::bad_request("invalid_request", msg).into_response();
         }
-        Err(UploadFieldError::MalformedSignature(msg)) => {
-            return ApiError::bad_request("malformed_signature", msg).into_response();
+        Err(UploadFieldError::SignatureField) => {
+            return ApiError::bad_request("signature_field_removed", SIGNATURE_FIELD_REMOVED)
+                .into_response();
         }
     };
     if package_data.len() as u64 > limit {
@@ -113,111 +113,6 @@ pub async fn upload_workflow(
     if package_data.is_empty() {
         return ApiError::bad_request("invalid_request", "empty package file").into_response();
     }
-
-    // Signature verification at upload time (CLOACINA-T-0557; CLOACINA-A-0018;
-    // CLOACINA-T-1062).
-    //
-    // The signature comes with the archive, as the `signature` field: a
-    // detached signature (Ed25519 over the SHA-256 of the archive). It is
-    // checked against the bytes of this request. The signer must be a live
-    // trusted key of the tenant in the path, or of the server-wide org if one
-    // is set (`--verification-org-id`). The tenant's org is asked first.
-    //
-    // With `require_signatures` on, an upload with no signature is refused.
-    // With it off, an upload with no signature passes, and a signature that
-    // is sent is checked all the same: a bad one is refused.
-    let tenant_org = cloacina::security::tenant_org_id(&tenant_id);
-    // COLLIERY-I-0102 / CLOACINA-T-0568: route both success and failure through the
-    // structured audit log so deployments with a centralised log pipeline
-    // get a single, parseable record per upload. The human-readable
-    // info!/warn! lines stay because they carry message-level context
-    // operators tail in real time.
-    let audit_path = format!("upload:tenant={}", tenant_id);
-    let verified_signature = match signature_field {
-        None if state.security_config.require_signatures => {
-            let msg = "this server requires signed packages and the upload has no \
-                       'signature' field; sign the package and send its signature";
-            warn!("Package upload refused: no signature (tenant '{tenant_id}')");
-            audit::log_package_load_failure(tenant_org, &audit_path, msg, "signature_required");
-            return ApiError::forbidden("signature_required", msg).into_response();
-        }
-        None => None,
-        Some(signature) => {
-            let mut orgs = vec![tenant_org];
-            if let Some(server_org) = state.security_config.verification_org_id
-                && server_org != tenant_org
-            {
-                orgs.push(server_org);
-            }
-            let key_manager = cloacina::security::DbKeyManager::new(cloacina::dal::DAL::new(
-                state.database.clone(),
-            ));
-            match cloacina::security::verify_detached_signature_for_orgs(
-                &package_data,
-                &signature,
-                &orgs,
-                &key_manager,
-            )
-            .await
-            {
-                // `trusted_by` is the org whose key list held the signer.
-                Ok((result, trusted_by)) => {
-                    info!(
-                        "Package signature verified: hash={} signer={} org={}",
-                        result.package_hash, result.signer_fingerprint, trusted_by
-                    );
-                    audit::log_package_load_success(
-                        trusted_by,
-                        &audit_path,
-                        &result.package_hash,
-                        Some(&result.signer_fingerprint),
-                        /* signature_verified */ true,
-                    );
-                    Some((signature, result, trusted_by))
-                }
-                Err(e) => {
-                    warn!("Package signature verification failed: {}", e);
-                    use cloacina::security::VerificationError;
-                    let (status, code, msg) = match &e {
-                        VerificationError::MalformedSignature { reason } => (
-                            StatusCode::BAD_REQUEST,
-                            "malformed_signature",
-                            format!("the 'signature' field is not a signature: {reason}"),
-                        ),
-                        VerificationError::TamperedPackage { .. } => (
-                            StatusCode::FORBIDDEN,
-                            "package_tampered",
-                            "package contents do not match the signed hash".to_string(),
-                        ),
-                        // The same answer for a key nobody trusts and a key
-                        // that only another tenant trusts.
-                        VerificationError::UntrustedSigner { fingerprint } => (
-                            StatusCode::FORBIDDEN,
-                            "untrusted_signer",
-                            format!("package signed by untrusted key: {}", fingerprint),
-                        ),
-                        VerificationError::RevokedSigner { fingerprint } => (
-                            StatusCode::FORBIDDEN,
-                            "signer_revoked",
-                            format!("package signed by a revoked key: {}", fingerprint),
-                        ),
-                        VerificationError::InvalidSignature => (
-                            StatusCode::FORBIDDEN,
-                            "invalid_signature",
-                            "cryptographic signature verification failed".to_string(),
-                        ),
-                        _ => (
-                            StatusCode::FORBIDDEN,
-                            "signature_verification_error",
-                            format!("{}", e),
-                        ),
-                    };
-                    audit::log_package_load_failure(tenant_org, &audit_path, &e.to_string(), code);
-                    return ApiError::new(status, code, msg).into_response();
-                }
-            }
-        }
-    };
 
     // Register via WorkflowRegistry
     let tenant_db: cloacina::database::Database = match state
@@ -239,32 +134,14 @@ pub async fn upload_workflow(
             Err(e) => return e.into_response(),
         };
 
-    // CLOACINA-T-1062: the signature row goes where the package goes, the
-    // tenant's schema, with the org whose keys accepted the signer. The
-    // tenant's reconciler reads it there at load. It is stored before the
-    // package, so a package is never in the registry without its row.
-    let mut signature_detail = None;
-    if let Some((signature, result, trusted_by)) = verified_signature {
-        let row = match signature.to_signature_info() {
-            Ok(row) => row,
-            Err(e) => {
-                return ApiError::bad_request("malformed_signature", e.to_string()).into_response();
-            }
-        };
-        let signer =
-            cloacina::security::DbPackageSigner::new(cloacina::dal::DAL::new(tenant_db.clone()));
-        if let Err(e) = signer.store_signature_for_org(trusted_by, &row).await {
-            return ApiError::internal_logged("store package signature failed", &e).into_response();
-        }
-        signature_detail = Some((result.signer_fingerprint, trusted_by));
-    }
-    let storage = UnifiedRegistryStorage::new(tenant_db.clone());
+    let storage = PackageBlobStore::new(tenant_db.clone());
     let grants_db = tenant_db.clone();
-    let mut registry = match WorkflowRegistryImpl::new(storage, tenant_db) {
+    let registry = match WorkflowRegistryImpl::new(storage, tenant_db) {
         // CLOACINA-T-1485: the caps of `[metadata.build]`.
         Ok(r) => r
             .refuse_dirty_packages(refuse_dirty)
-            .build_policy(state.build_policy.clone()),
+            .build_policy(state.build_policy.clone())
+            .author_trust(author_trust(&state, &tenant_id)),
         Err(e) => {
             warn!("Failed to create registry: {}", e);
             return ApiError::internal("internal registry error").into_response();
@@ -275,14 +152,17 @@ pub async fn upload_workflow(
         audit::package_content_hash(&package_data),
         package_data.len(),
     );
-    match registry.register_workflow_package(package_data).await {
-        Ok(package_id) => {
+    match registry.publish_package(package_data).await {
+        Ok(PublishedPackage {
+            id: package_id,
+            author,
+        }) => {
             let mut detail =
                 audit_record::upload_detail(&registry, package_id, content_hash, size_bytes).await;
             // CLOACINA-T-1062: who signed the package, and whose keys said yes.
-            if let Some((fingerprint, trusted_by)) = &signature_detail {
-                detail["signer_fingerprint"] = fingerprint.as_str().into();
-                detail["signer_trusted_by_org"] = trusted_by.to_string().into();
+            if let Some(author) = author {
+                detail["signer_fingerprint"] = author.fingerprint.into();
+                detail["signer_trusted_by_org"] = author.trusted_by.to_string().into();
             }
             // CLOACINA-T-1123: the package keeps who published it. Each of
             // its runs is held to that principal's limit at the run start.
@@ -352,22 +232,52 @@ pub async fn upload_workflow(
     }
 }
 
+/// Who can sign a package of a tenant: a trusted key of the tenant, or of the
+/// verification org of the server (CLOACINA-A-0018). The owner of the tenant
+/// comes first.
+fn author_trust(state: &AppState, tenant_id: &str) -> AuthorTrust {
+    let tenant_org = cloacina::security::tenant_org_id(tenant_id);
+    let server_org = state.security_config.verification_org_id;
+    AuthorTrust {
+        org_ids: std::iter::once(tenant_org)
+            .chain(server_org.filter(|org| *org != tenant_org))
+            .collect(),
+        database: state.database.clone(),
+        required: state.security_config.require_signatures,
+    }
+}
+
 /// The answer to a failed registration. A Python package with dependencies
 /// that no valid lock file pins has a code of its own (CLOACINA-T-1097).
-fn upload_error(e: &cloacina::registry::error::RegistryError) -> ApiError {
+fn upload_error(e: &RegistryError) -> ApiError {
     match e {
-        cloacina::registry::error::RegistryError::PythonDependenciesNotLocked { reason } => {
+        RegistryError::PythonDependenciesNotLocked { reason } => {
             ApiError::bad_request("python_dependencies_not_locked", reason.clone())
         }
         // CLOACINA-T-1372: the tenant refuses packages packed from a working
         // tree with changes that were not committed.
-        cloacina::registry::error::RegistryError::DirtyPackage { .. } => {
+        RegistryError::DirtyPackage { .. } => {
             ApiError::bad_request("dirty_package", format!("{}", e))
         }
         // CLOACINA-T-1485: `[metadata.build]` over a cap of the server. The
         // message names the value and the cap.
-        cloacina::registry::error::RegistryError::BuildLimitsRefused { .. } => {
+        RegistryError::BuildLimitsRefused { .. } => {
             ApiError::bad_request("build_limits_refused", format!("{}", e))
+        }
+        // CLOACINA-T-1780: the check of the author.
+        RegistryError::AuthorRefused {
+            code: code @ "malformed_signature",
+            reason,
+        } => ApiError::bad_request(code, reason.clone()),
+        RegistryError::AuthorRefused { code, reason } => ApiError::forbidden(code, reason.clone()),
+        RegistryError::InvalidVersion { .. } => {
+            ApiError::bad_request("version_not_semver", e.to_string())
+        }
+        RegistryError::VersionBeforeCatalog { .. } => {
+            ApiError::bad_request("version_from_old_release", e.to_string())
+        }
+        RegistryError::Internal(_) | RegistryError::Database(_) | RegistryError::Storage(_) => {
+            ApiError::internal_logged("store the package failed", e)
         }
         _ => ApiError::bad_request("upload_failed", format!("{}", e)),
     }
@@ -401,7 +311,7 @@ fn workflow_summary(
 
 /// The plugin interface of each build. Empty when the read fails.
 async fn interface_statuses(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     tenant_id: &str,
 ) -> std::collections::HashMap<uuid::Uuid, cloacina::registry::workflow_registry::InterfaceStatus> {
     registry.interface_statuses().await.unwrap_or_else(|e| {
@@ -413,7 +323,7 @@ async fn interface_statuses(
 /// What the last load of each version in service gave (CLOACINA-T-1665). Empty
 /// when the read fails: the list then has no load status.
 async fn load_states(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     tenant_id: &str,
 ) -> std::collections::HashMap<uuid::Uuid, cloacina::registry::workflow_registry::LoadState> {
     registry.load_states().await.unwrap_or_else(|e| {
@@ -454,7 +364,7 @@ pub async fn list_workflows(
             return ApiError::internal_logged("tenant database error", &e).into_response();
         }
     };
-    let storage = UnifiedRegistryStorage::new(tenant_db.clone());
+    let storage = PackageBlobStore::new(tenant_db.clone());
     let registry = match WorkflowRegistryImpl::new(storage, tenant_db) {
         Ok(r) => r,
         Err(e) => return ApiError::internal_logged("list workflows failed", &e).into_response(),
@@ -553,7 +463,7 @@ pub async fn list_packages_needing_new_build(
                 return ApiError::internal_logged("tenant database error", &e).into_response();
             }
         };
-        let storage = UnifiedRegistryStorage::new(db.clone());
+        let storage = PackageBlobStore::new(db.clone());
         let registry = match WorkflowRegistryImpl::new(storage, db) {
             Ok(r) => r,
             Err(e) => {
@@ -599,7 +509,7 @@ fn interface_fields(
 
 /// The interface fields of one row, for the detail route.
 async fn interface_fields_of(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     package_id: uuid::Uuid,
 ) -> (Option<u32>, Option<cloacina_api_types::NeedsNewBuild>) {
     match registry.interface_status(package_id).await {
@@ -684,7 +594,7 @@ async fn package_priority(
 /// with no build, and for a package with a document.
 async fn not_loaded_reason(
     state: &AppState,
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     package_id: uuid::Uuid,
     build_status: &str,
 ) -> Option<String> {
@@ -719,7 +629,7 @@ async fn not_loaded_reason(
 /// (CLOACINA-T-1531). `None` when the package has no document, or the
 /// document has no workflow doc.
 async fn workflow_doc_of(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     package_id: uuid::Uuid,
 ) -> Option<String> {
     match registry.get_package_description(package_id).await {
@@ -736,7 +646,7 @@ async fn workflow_doc_of(
 /// service, so the detail of another version has none.
 async fn workflow_detail_of(
     state: &AppState,
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     tenant_id: String,
     ins: cloacina::registry::workflow_registry::InspectedPackage,
     with_priority: bool,
@@ -805,7 +715,7 @@ async fn workflow_detail_of(
 /// (CLOACINA-T-1636). That row is the first version: it waits for its build,
 /// is in the build, or failed. `None` when no live row has the name.
 async fn package_id_of(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     name: &str,
 ) -> Result<Option<uuid::Uuid>, cloacina::registry::error::RegistryError> {
     if let Ok(id) = uuid::Uuid::parse_str(name) {
@@ -862,7 +772,7 @@ pub async fn get_workflow(
             return ApiError::internal_logged("tenant database error", &e).into_response();
         }
     };
-    let storage = UnifiedRegistryStorage::new(tenant_db.clone());
+    let storage = PackageBlobStore::new(tenant_db.clone());
     let registry = match WorkflowRegistryImpl::new(storage, tenant_db) {
         Ok(r) => r,
         Err(e) => return ApiError::internal_logged("get workflow failed", &e).into_response(),
@@ -932,7 +842,7 @@ pub async fn get_workflow_source(
             return ApiError::internal_logged("tenant database error", &e).into_response();
         }
     };
-    let storage = UnifiedRegistryStorage::new(tenant_db.clone());
+    let storage = PackageBlobStore::new(tenant_db.clone());
     let registry = match WorkflowRegistryImpl::new(storage, tenant_db) {
         Ok(r) => r,
         Err(e) => {
@@ -1043,7 +953,7 @@ pub async fn delete_workflow(
             return ApiError::internal_logged("tenant database error", &e).into_response();
         }
     };
-    let storage = UnifiedRegistryStorage::new(tenant_db.clone());
+    let storage = PackageBlobStore::new(tenant_db.clone());
     let mut registry = match WorkflowRegistryImpl::new(storage, tenant_db) {
         Ok(r) => r,
         Err(e) => return ApiError::internal_logged("delete workflow failed", &e).into_response(),
@@ -1184,7 +1094,7 @@ async fn set_workflow_paused(
             return ApiError::internal_logged("tenant database error", &e).into_response();
         }
     };
-    let storage = UnifiedRegistryStorage::new(tenant_db.clone());
+    let storage = PackageBlobStore::new(tenant_db.clone());
     let registry = match WorkflowRegistryImpl::new(storage, tenant_db.clone()) {
         Ok(r) => r,
         Err(e) => {
@@ -1273,7 +1183,7 @@ pub async fn list_workflow_versions(
             return ApiError::internal_logged("tenant database error", &e).into_response();
         }
     };
-    let storage = UnifiedRegistryStorage::new(tenant_db.clone());
+    let storage = PackageBlobStore::new(tenant_db.clone());
     let registry = match WorkflowRegistryImpl::new(storage, tenant_db) {
         Ok(r) => r,
         Err(e) => {
@@ -1372,7 +1282,7 @@ pub async fn get_workflow_version(
             return ApiError::internal_logged("tenant database error", &e).into_response();
         }
     };
-    let storage = UnifiedRegistryStorage::new(tenant_db.clone());
+    let storage = PackageBlobStore::new(tenant_db.clone());
     let registry = match WorkflowRegistryImpl::new(storage, tenant_db) {
         Ok(r) => r,
         Err(e) => {
@@ -1457,7 +1367,7 @@ pub async fn activate_workflow_version(
             return ApiError::internal_logged("tenant database error", &e).into_response();
         }
     };
-    let storage = UnifiedRegistryStorage::new(tenant_db.clone());
+    let storage = PackageBlobStore::new(tenant_db.clone());
     let registry = match WorkflowRegistryImpl::new(storage, tenant_db) {
         Ok(r) => r,
         Err(e) => {
@@ -1530,16 +1440,11 @@ fn package_too_large(size: Option<u64>, limit: u64) -> ApiError {
     )
 }
 
-/// The largest `signature` field that the upload reads. A detached signature
-/// is a few hundred bytes of JSON.
-const MAX_SIGNATURE_FIELD_BYTES: usize = 16 * 1024;
-
-/// What an upload carries: the archive, and its signature if the client sent
-/// one.
-struct UploadFields {
-    file: Vec<u8>,
-    signature: Option<cloacina::security::DetachedSignature>,
-}
+/// The answer to a client that sends the signature as a field of its own, as
+/// `cloacinactl` did before 0.16.0.
+const SIGNATURE_FIELD_REMOVED: &str = "This server does not take a 'signature' field. The \
+     signature is a file in the package archive. Use `cloacinactl` 0.16.0 or later, and sign \
+     the package with `cloacinactl package pack --sign`.";
 
 /// Why the server cannot read the fields of an upload.
 enum UploadFieldError {
@@ -1547,18 +1452,15 @@ enum UploadFieldError {
     TooLarge,
     /// The request is not a multipart upload with a `file` field.
     Invalid(String),
-    /// The `signature` field is not a detached signature.
-    MalformedSignature(String),
+    /// The upload has a `signature` field (CLOACINA-T-1780).
+    SignatureField,
 }
 
-/// Reads the `file` field and the `signature` field of a multipart upload
-/// (CLOACINA-T-1062). The first field of each name counts. The two fields can
-/// come in either order. The function skips other fields.
-async fn extract_upload_fields(
-    multipart: &mut Multipart,
-) -> Result<UploadFields, UploadFieldError> {
+/// Reads the `file` field of a multipart upload. The first one counts. A
+/// `signature` field refuses the upload in any position, and the function skips
+/// other fields.
+async fn extract_package(multipart: &mut Multipart) -> Result<Vec<u8>, UploadFieldError> {
     let mut file: Option<Vec<u8>> = None;
-    let mut signature: Option<cloacina::security::DetachedSignature> = None;
     loop {
         let field = match multipart.next_field().await {
             Ok(Some(field)) => field,
@@ -1569,61 +1471,24 @@ async fn extract_upload_fields(
             Err(_) => break,
         };
         match field.name() {
-            Some("file") if file.is_none() => {
-                file = Some(match field.bytes().await {
-                    Ok(data) => data.to_vec(),
-                    Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-                        return Err(UploadFieldError::TooLarge);
-                    }
-                    Err(e) => {
-                        return Err(UploadFieldError::Invalid(format!(
-                            "failed to read file: {}",
-                            e
-                        )));
-                    }
-                });
-            }
-            Some("signature") if signature.is_none() => {
-                let bytes = match field.bytes().await {
-                    Ok(data) => data,
-                    Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-                        return Err(UploadFieldError::TooLarge);
-                    }
-                    Err(e) => {
-                        return Err(UploadFieldError::MalformedSignature(format!(
-                            "failed to read the 'signature' field: {e}"
-                        )));
-                    }
-                };
-                if bytes.len() > MAX_SIGNATURE_FIELD_BYTES {
-                    return Err(UploadFieldError::MalformedSignature(format!(
-                        "the 'signature' field is {} bytes; the limit is {}",
-                        bytes.len(),
-                        MAX_SIGNATURE_FIELD_BYTES
+            Some("file") if file.is_none() => match field.bytes().await {
+                Ok(data) => file = Some(data.to_vec()),
+                Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                    return Err(UploadFieldError::TooLarge);
+                }
+                Err(e) => {
+                    return Err(UploadFieldError::Invalid(format!(
+                        "failed to read file: {e}"
                     )));
                 }
-                let text = std::str::from_utf8(&bytes).map_err(|_| {
-                    UploadFieldError::MalformedSignature(
-                        "the 'signature' field is not UTF-8 text".to_string(),
-                    )
-                })?;
-                signature = Some(
-                    cloacina::security::DetachedSignature::from_json(text).map_err(|e| {
-                        UploadFieldError::MalformedSignature(format!(
-                            "the 'signature' field is not a detached signature: {e}"
-                        ))
-                    })?,
-                );
-            }
+            },
+            Some("signature") => return Err(UploadFieldError::SignatureField),
             _ => {}
         }
     }
-    match file {
-        Some(file) => Ok(UploadFields { file, signature }),
-        None => Err(UploadFieldError::Invalid(
-            "no 'file' field in multipart request".to_string(),
-        )),
-    }
+    file.ok_or_else(|| {
+        UploadFieldError::Invalid("no 'file' field in multipart request".to_string())
+    })
 }
 
 #[cfg(test)]

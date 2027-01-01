@@ -31,7 +31,7 @@ use tempfile::TempDir;
 use super::manifest::{self, PackageLanguage};
 use crate::shared::error::CliError;
 
-pub(crate) fn run(path: &Path, python_version: Option<&str>) -> Result<(), CliError> {
+pub(crate) async fn run(path: &Path, python_version: Option<&str>) -> Result<(), CliError> {
     if !path.exists() {
         return Err(CliError::UserError(format!(
             "{} does not exist",
@@ -75,7 +75,12 @@ pub(crate) fn run(path: &Path, python_version: Option<&str>) -> Result<(), CliEr
     }
     manifest::check_paths(&dir, &manifest.metadata)?;
     manifest::lint_footguns(&dir, lang, &manifest.metadata)?;
-    super::files::PackageFiles::read(&dir)?.check()?;
+    if path.is_dir() {
+        super::files::PackageFiles::read(&dir)?.check()?;
+        manifest::check_version(&manifest)?;
+    } else {
+        super::pack::check_archive(path).await?;
+    }
 
     let lang_str = match lang {
         PackageLanguage::Python => "python",
@@ -124,25 +129,25 @@ entry_module = "demo.tasks"
         fs::write(mod_dir.join("tasks.py"), "import cloaca\n").unwrap();
     }
 
-    #[test]
-    fn validates_good_python_source_dir() {
+    #[tokio::test]
+    async fn validates_good_python_source_dir() {
         let tmp = TempDir::new().unwrap();
         let pkg = tmp.path().join("demo");
         write_python_package(&pkg, true);
-        run(&pkg, None).unwrap();
+        run(&pkg, None).await.unwrap();
     }
 
-    #[test]
-    fn rejects_python_without_workflow_dir() {
+    #[tokio::test]
+    async fn rejects_python_without_workflow_dir() {
         let tmp = TempDir::new().unwrap();
         let pkg = tmp.path().join("demo");
         write_python_package(&pkg, false); // module at top level, no workflow/
-        let err = run(&pkg, None).unwrap_err();
+        let err = run(&pkg, None).await.unwrap_err();
         assert!(format!("{err:?}").contains("workflow/"));
     }
 
-    #[test]
-    fn rejects_package_type_unknown_key() {
+    #[tokio::test]
+    async fn rejects_package_type_unknown_key() {
         let tmp = TempDir::new().unwrap();
         let pkg = tmp.path().join("demo");
         fs::create_dir_all(&pkg).unwrap();
@@ -163,7 +168,7 @@ package_type = "workflow"
 "#,
         )
         .unwrap();
-        let err = run(&pkg, None).unwrap_err();
+        let err = run(&pkg, None).await.unwrap_err();
         assert!(
             format!("{err:?}").contains("package_type") || format!("{err:?}").contains("unknown")
         );
@@ -175,22 +180,22 @@ package_type = "workflow"
         fs::write(pkg.join("package.toml"), text).unwrap();
     }
 
-    #[test]
-    fn rejects_requires_python_that_excludes_the_agent_python() {
+    #[tokio::test]
+    async fn rejects_requires_python_that_excludes_the_agent_python() {
         let tmp = TempDir::new().unwrap();
         let pkg = tmp.path().join("demo");
         write_python_package(&pkg, true);
         add_metadata(&pkg, "requires_python = \">=3.12\"\n");
         // Default: the Python of the official agent image, 3.11.
-        let err = format!("{:?}", run(&pkg, None).unwrap_err());
+        let err = format!("{:?}", run(&pkg, None).await.unwrap_err());
         assert!(err.contains("requires Python >=3.12"), "{err}");
         assert!(err.contains("3.11"), "{err}");
         // The same package is valid for agents that run 3.12.
-        run(&pkg, Some("3.12")).unwrap();
+        run(&pkg, Some("3.12")).await.unwrap();
     }
 
-    #[test]
-    fn rejects_dependencies_vendored_for_another_python() {
+    #[tokio::test]
+    async fn rejects_dependencies_vendored_for_another_python() {
         let tmp = TempDir::new().unwrap();
         let pkg = tmp.path().join("demo");
         write_python_package(&pkg, true);
@@ -199,15 +204,15 @@ package_type = "workflow"
             &pkg,
             "\n[metadata.vendored]\npython_version = \"3.11\"\nplatforms = [\"x86_64-linux\"]\nnative = true\n",
         );
-        run(&pkg, None).unwrap();
-        run(&pkg, Some("3.11")).unwrap();
-        let err = format!("{:?}", run(&pkg, Some("3.12")).unwrap_err());
+        run(&pkg, None).await.unwrap();
+        run(&pkg, Some("3.11")).await.unwrap();
+        let err = format!("{:?}", run(&pkg, Some("3.12")).await.unwrap_err());
         assert!(err.contains("vendored for Python 3.11"), "{err}");
         assert!(err.contains("3.12"), "{err}");
     }
 
-    #[test]
-    fn rejects_a_record_whose_platform_folder_is_missing() {
+    #[tokio::test]
+    async fn rejects_a_record_whose_platform_folder_is_missing() {
         let tmp = TempDir::new().unwrap();
         let pkg = tmp.path().join("demo");
         write_python_package(&pkg, true);
@@ -216,14 +221,14 @@ package_type = "workflow"
             &pkg,
             "\n[metadata.vendored]\npython_version = \"3.11\"\nplatforms = [\"aarch64-linux\", \"x86_64-linux\"]\n",
         );
-        let err = format!("{:?}", run(&pkg, None).unwrap_err());
+        let err = format!("{:?}", run(&pkg, None).await.unwrap_err());
         assert!(err.contains("vendor/aarch64-linux"), "{err}");
     }
 
-    #[test]
-    fn rejects_missing_path() {
+    #[tokio::test]
+    async fn rejects_missing_path() {
         let tmp = TempDir::new().unwrap();
-        let err = run(&tmp.path().join("nope"), None).unwrap_err();
+        let err = run(&tmp.path().join("nope"), None).await.unwrap_err();
         assert!(format!("{err:?}").contains("does not exist"));
     }
 }

@@ -34,7 +34,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use tracing::{info, warn};
 
@@ -60,7 +60,7 @@ pub struct FetchOnly {
 /// Fetch what the build of `package_id` needs. An `Err` holds the reason the
 /// row gets: it names the sources and never a credential.
 pub(crate) async fn fetch_build(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     package_id: uuid::Uuid,
     config: &CompilerConfig,
     fetch: &FetchOnly,
@@ -79,7 +79,7 @@ pub(crate) async fn fetch_build(
 }
 
 async fn fetch_with(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     package_id: uuid::Uuid,
     config: &CompilerConfig,
     fetch: &FetchOnly,
@@ -146,7 +146,7 @@ impl Prepared {
 /// wheels of a Python package. A maintenance build rebuilds no Python
 /// package, so its fetch gets none.
 async fn fetch_package(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     package_id: uuid::Uuid,
     config: &CompilerConfig,
     fetch: &FetchOnly,
@@ -204,7 +204,7 @@ pub struct MaintenanceFetchEnd {
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) async fn fetch_maintenance(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     packages: &[cloacina::registry::workflow_registry::InterfaceCheck],
     config: &CompilerConfig,
     fetch: &FetchOnly,

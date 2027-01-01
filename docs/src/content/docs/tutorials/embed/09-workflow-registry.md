@@ -68,8 +68,8 @@ use cloacina::registry::RegistryDal;
 let dal = cloacina::dal::DAL::new(database.clone());
 
 // Database storage: the package bytes go in the workflow_registry table.
-// FilesystemRegistryStorage::new(path) is the other choice.
-let storage = cloacina::dal::UnifiedRegistryStorage::new(database.clone());
+// FileBlobStore::new(path) is the other choice.
+let storage = cloacina::dal::PackageBlobStore::new(database.clone());
 let mut registry_dal = dal.workflow_registry(storage);
 
 let package_id = registry_dal.register_workflow_package(build_package().await?).await?;

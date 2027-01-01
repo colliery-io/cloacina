@@ -460,8 +460,8 @@ struct GraphServer {
 impl GraphServer {
     fn registry(
         db: &cloacina::Database,
-    ) -> WorkflowRegistryImpl<cloacina::dal::UnifiedRegistryStorage> {
-        let storage = cloacina::dal::UnifiedRegistryStorage::new(db.clone());
+    ) -> WorkflowRegistryImpl<cloacina::dal::PackageBlobStore> {
+        let storage = cloacina::dal::PackageBlobStore::new(db.clone());
         WorkflowRegistryImpl::new(storage, db.clone()).expect("registry")
     }
 

@@ -30,7 +30,7 @@
 #[cfg(feature = "postgres")]
 mod postgres_tests {
     use crate::fixtures::get_or_init_fixture;
-    use cloacina::dal::FilesystemRegistryStorage;
+    use cloacina::dal::FileBlobStore;
     use cloacina::database::universal_types::{UniversalBinary, UniversalTimestamp, UniversalUuid};
     use cloacina::registry::WorkflowRegistryImpl;
     use cloacina::registry::traits::WorkflowRegistry;
@@ -50,9 +50,9 @@ mod postgres_tests {
     /// side of the registry.
     fn build_registry(
         database: cloacina::Database,
-    ) -> WorkflowRegistryImpl<FilesystemRegistryStorage> {
+    ) -> WorkflowRegistryImpl<FileBlobStore> {
         let tmp = TempDir::new().expect("tempdir");
-        let storage = FilesystemRegistryStorage::new(tmp.path()).expect("storage");
+        let storage = FileBlobStore::new(tmp.path()).expect("storage");
         // Leak the tempdir so the storage path remains valid for the
         // duration of the test process. The fixture handles cleanup of
         // the surrounding state.

@@ -597,7 +597,7 @@ fn tenant_reconciler(
     let database = tenant_database(tenant);
     let registry: Arc<dyn WorkflowRegistry> = Arc::new(
         DAL::new(database.clone())
-            .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database)),
+            .workflow_registry(cloacina::dal::PackageBlobStore::new(database)),
     );
     let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     RegistryReconciler::new(registry, config.reconciler_config(), shutdown_rx)
@@ -610,7 +610,7 @@ fn tenant_reconciler(
 async fn mark_built(tenant: &str, package_id: uuid::Uuid) {
     let database = tenant_database(tenant);
     let registry = DAL::new(database.clone())
-        .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database));
+        .workflow_registry(cloacina::dal::PackageBlobStore::new(database));
     registry.claim_next_build().await.expect("claim the build");
     registry
         .mark_build_success(package_id, Vec::new())
@@ -793,7 +793,7 @@ fn replica_on(
     let database = tenant_database(tenant);
     let registry: Arc<dyn WorkflowRegistry> = Arc::new(
         DAL::new(database.clone())
-            .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database))
+            .workflow_registry(cloacina::dal::PackageBlobStore::new(database))
             .with_dispatcher(Some(&dispatcher)),
     );
     let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -857,7 +857,7 @@ async fn running_execution(tenant: &str, package_name: &str) -> cloacina::Univer
 async fn package_name_of(tenant: &str, package_id: uuid::Uuid) -> String {
     let database = tenant_database(tenant);
     let registry = DAL::new(database.clone())
-        .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database));
+        .workflow_registry(cloacina::dal::PackageBlobStore::new(database));
     registry
         .inspect_package_by_id(package_id)
         .await
@@ -902,7 +902,7 @@ async fn mark_built_described(tenant: &str, package_id: uuid::Uuid) {
     mark_built(tenant, package_id).await;
     let database = tenant_database(tenant);
     let registry = DAL::new(database.clone())
-        .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database));
+        .workflow_registry(cloacina::dal::PackageBlobStore::new(database));
     assert!(
         registry
             .store_package_description(package_id, &t1119_document())
@@ -936,7 +936,7 @@ async fn upload_signed_described(
 async fn build_state(tenant: &str, package_id: uuid::Uuid) -> (String, Option<String>) {
     let database = tenant_database(tenant);
     let registry = DAL::new(database.clone())
-        .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database));
+        .workflow_registry(cloacina::dal::PackageBlobStore::new(database));
     let row = registry
         .inspect_package_by_id(package_id)
         .await
@@ -1559,7 +1559,7 @@ async fn a_revoke_cancels_the_runs_of_a_replaced_version_and_no_run_of_the_later
     assert!(cancel_packets(&state, &on_new.recipient).await.is_empty());
     let database = tenant_database(&tenant);
     let versions = DAL::new(database.clone())
-        .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database))
+        .workflow_registry(cloacina::dal::PackageBlobStore::new(database))
         .list_package_versions(&package_name)
         .await
         .expect("versions");
@@ -1883,7 +1883,7 @@ async fn an_unsigned_package_put_into_a_tenant_is_refused_at_load() {
     // The package goes straight into the tenant's registry.
     let database = tenant_database(&tenant);
     let mut registry = DAL::new(database.clone())
-        .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database.clone()));
+        .workflow_registry(cloacina::dal::PackageBlobStore::new(database.clone()));
     let package_id = registry
         .register_workflow_package(bytes.clone())
         .await
