@@ -46,6 +46,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::MethodRouter;
 use tracing::warn;
 
+use cloacina::database::DatabaseAdmin;
+
 use crate::AppState;
 use crate::routes::audit::{self, Action, AuditEvent, actions};
 use crate::routes::auth::{AuthenticatedKey, record_auth_span_fields, validate_token};
@@ -119,6 +121,23 @@ pub enum Permission {
 }
 
 impl Permission {
+    /// True for the permissions that administer the service or a tenant: who
+    /// can act, and with what. The audit record also shows the refused changes
+    /// (CLOACINA-T-1789).
+    pub const fn administers(self) -> bool {
+        matches!(
+            self,
+            Permission::KeysManage
+                | Permission::AccountsManage
+                | Permission::SecretsManage
+                | Permission::TrustedKeysManage
+                | Permission::SettingsManage
+                | Permission::TenantsManage
+                | Permission::LimitsManage
+                | Permission::PoolsManage
+        )
+    }
+
     /// All permissions, in the order of the docs table.
     pub const ALL: [Permission; 29] = [
         Permission::SessionSelf,
@@ -645,9 +664,10 @@ impl Row {
         self
     }
 
-    /// Also writes a `denied` row when the handler refuses the request. It is
-    /// for the changes that decide who can act: keys, trusted keys, accounts
-    /// and tenants (CLOACINA-T-1773).
+    /// Also writes a `denied` row when the handler refuses the request
+    /// (CLOACINA-T-1773). A route that changes something under a
+    /// [`Permission::administers`] permission must have it:
+    /// [`AuthzTable::faults`] refuses a table without it.
     pub const fn audit_refusals(mut self) -> Row {
         self.audit_refusals = true;
         self
@@ -826,6 +846,16 @@ impl AuthzTable {
                     "{name}: a route that changes state names its audit action, or says why it has none"
                 ));
             }
+            if r.method != Method::GET
+                && let Need::Permission(p) = r.row.need
+                && p.administers()
+                && !r.row.audit_refusals
+            {
+                out.push(format!(
+                    "{name}: a route that changes something under `{}` also audits its refusals",
+                    p.name()
+                ));
+            }
             if let Audit::Action {
                 target: Some(param),
                 ..
@@ -955,22 +985,30 @@ pub fn build_authz_table() -> AuthzTable {
     t.add(
         post.clone(),
         "/v1/tenants/{tenant_id}/limits",
-        Row::platform(P::LimitsManage).audit(a::LIMIT_SET, Some("tenant_id")),
+        Row::platform(P::LimitsManage)
+            .audit(a::LIMIT_SET, Some("tenant_id"))
+            .audit_refusals(),
     );
     t.add(
         delete.clone(),
         "/v1/tenants/{tenant_id}/limits",
-        Row::platform(P::LimitsManage).audit(a::LIMIT_CLEAR, Some("tenant_id")),
+        Row::platform(P::LimitsManage)
+            .audit(a::LIMIT_CLEAR, Some("tenant_id"))
+            .audit_refusals(),
     );
     t.add(
         put.clone(),
         "/v1/tenants/{tenant_id}/pools/{pool}",
-        Row::platform(P::PoolsManage).audit(a::POOL_SET, Some("pool")),
+        Row::platform(P::PoolsManage)
+            .audit(a::POOL_SET, Some("pool"))
+            .audit_refusals(),
     );
     t.add(
         delete.clone(),
         "/v1/tenants/{tenant_id}/pools/{pool}",
-        Row::platform(P::PoolsManage).audit(a::POOL_DELETE, Some("pool")),
+        Row::platform(P::PoolsManage)
+            .audit(a::POOL_DELETE, Some("pool"))
+            .audit_refusals(),
     );
 
     // ----- Tenant: administration -----
@@ -1037,7 +1075,9 @@ pub fn build_authz_table() -> AuthzTable {
     t.add(
         post.clone(),
         "/v1/tenants/{tenant_id}/secrets",
-        Row::tenant(P::SecretsManage).audit(a::SECRET_CREATE, None),
+        Row::tenant(P::SecretsManage)
+            .audit(a::SECRET_CREATE, None)
+            .audit_refusals(),
     );
     t.add(
         get.clone(),
@@ -1052,12 +1092,16 @@ pub fn build_authz_table() -> AuthzTable {
     t.add(
         put.clone(),
         "/v1/tenants/{tenant_id}/secrets/{name}",
-        Row::tenant(P::SecretsManage).audit(a::SECRET_ROTATE, Some("name")),
+        Row::tenant(P::SecretsManage)
+            .audit(a::SECRET_ROTATE, Some("name"))
+            .audit_refusals(),
     );
     t.add(
         delete.clone(),
         "/v1/tenants/{tenant_id}/secrets/{name}",
-        Row::tenant(P::SecretsManage).audit(a::SECRET_DELETE, Some("name")),
+        Row::tenant(P::SecretsManage)
+            .audit(a::SECRET_DELETE, Some("name"))
+            .audit_refusals(),
     );
     // The keys a tenant trusts for package signing (CLOACINA-A-0018): the
     // tenant admin manages them, and a platform admin for any tenant. The
@@ -1105,12 +1149,16 @@ pub fn build_authz_table() -> AuthzTable {
     t.add(
         put.clone(),
         "/v1/tenants/{tenant_id}/package-sources/{name}",
-        Row::tenant(P::SettingsManage).audit(a::PACKAGE_SOURCE_SET, Some("name")),
+        Row::tenant(P::SettingsManage)
+            .audit(a::PACKAGE_SOURCE_SET, Some("name"))
+            .audit_refusals(),
     );
     t.add(
         delete.clone(),
         "/v1/tenants/{tenant_id}/package-sources/{name}",
-        Row::tenant(P::SettingsManage).audit(a::PACKAGE_SOURCE_DELETE, Some("name")),
+        Row::tenant(P::SettingsManage)
+            .audit(a::PACKAGE_SOURCE_DELETE, Some("name"))
+            .audit_refusals(),
     );
     t.add(
         post.clone(),
@@ -1625,6 +1673,76 @@ fn ran_ok(status: StatusCode) -> bool {
     status.is_success() || status == StatusCode::SWITCHING_PROTOCOLS
 }
 
+fn param_of(params: &[(String, String)], name: &str) -> Option<String> {
+    params
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.clone())
+}
+
+/// The path parameters of a refused request that the audit record can hold:
+/// a tenant that exists, and a UUID in an ID parameter (CLOACINA-T-1789).
+///
+/// Each other value is text of the caller. It can be a key or a password that
+/// the caller put in the wrong place, and the audit rows stay for ever.
+struct KnownParams(Vec<(String, String)>);
+
+impl KnownParams {
+    async fn of(state: &AppState, key: &AuthenticatedKey, params: &[(String, String)]) -> Self {
+        let mut known = Vec::new();
+        for (name, value) in params {
+            let keep = match name.as_str() {
+                "tenant_id" | "schema_name" => tenant_is_known(state, key, value).await,
+                name => (name == "id" || name.ends_with("_id")) && is_uuid(value),
+            };
+            if keep {
+                known.push((name.clone(), value.clone()));
+            }
+        }
+        KnownParams(known)
+    }
+
+    /// The template of the route with the known values filled in.
+    fn path(&self, template: &str) -> String {
+        self.0
+            .iter()
+            .fold(template.to_string(), |path, (name, value)| {
+                path.replace(&format!("{{{name}}}"), value)
+            })
+    }
+
+    /// The tenant of a `denied` row: the tenant in the path when it exists,
+    /// or `default` on a route with no tenant in its path.
+    fn tenant(&self, params: &[(String, String)], default: Option<&str>) -> Option<String> {
+        if param_of(params, "tenant_id").is_some() {
+            return param_of(&self.0, "tenant_id");
+        }
+        default.map(str::to_string)
+    }
+}
+
+/// True for the form with hyphens only. The parser of the `uuid` crate also
+/// accepts 32 hexadecimal digits, and a secret can have that form.
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36 && uuid::Uuid::try_parse(text).is_ok()
+}
+
+async fn tenant_is_known(state: &AppState, key: &AuthenticatedKey, tenant: &str) -> bool {
+    if tenant == "public" || key.tenant_id.as_deref() == Some(tenant) {
+        return true;
+    }
+    match DatabaseAdmin::new(state.database.clone())
+        .list_tenant_schemas()
+        .await
+    {
+        Ok(tenants) => tenants.iter().any(|t| t == tenant),
+        Err(e) => {
+            warn!(error = %e, "audit: could not read the tenants; the row does not name the tenant");
+            false
+        }
+    }
+}
+
 /// Writes the audit rows of a request that the handler answered.
 #[allow(clippy::too_many_arguments)]
 async fn write_audit(
@@ -1652,29 +1770,29 @@ async fn write_audit(
         // The handler noted nothing: the row of the route gives the target.
         // A request with no key and no note (a failed login) has no actor.
         let Some(key) = key else { return };
-        let target = target.and_then(|name| {
-            params
-                .iter()
-                .find(|(k, _)| k == name)
-                .map(|(_, v)| v.clone())
-        });
-        let event = if row.audit_refusals && status.is_client_error() {
-            // The handler accepted the form of the target only with these two
-            // answers. With the others it can be any text, a key too.
-            let known = matches!(status, StatusCode::NOT_FOUND | StatusCode::CONFLICT);
+        if row.audit_refusals && status.is_client_error() {
+            let known = KnownParams::of(state, key, params).await;
             let reason = code.map_or("refused", |c| c.0);
-            AuditEvent::denied(
-                action,
-                target.filter(|_| known),
-                serde_json::json!({ "reason": reason }),
-            )
-        } else if !ran_ok(status) {
+            let target = target.and_then(|name| {
+                // This answer names a pool that the tenant has.
+                let source = if reason == "pool_has_agents" {
+                    params
+                } else {
+                    &known.0
+                };
+                param_of(source, name)
+            });
+            let event = AuditEvent::denied(action, target, serde_json::json!({ "reason": reason }));
+            let tenant = known.tenant(params, default_tenant);
+            audit::record(state, key, tenant.as_deref(), event).await;
             return;
-        } else {
-            match target {
-                Some(t) => AuditEvent::ok(action, t),
-                None => AuditEvent::ok_untargeted(action),
-            }
+        }
+        if !ran_ok(status) {
+            return;
+        }
+        let event = match target.and_then(|name| param_of(params, name)) {
+            Some(t) => AuditEvent::ok(action, t),
+            None => AuditEvent::ok_untargeted(action),
         };
         audit::record(state, key, default_tenant, event).await;
         return;
@@ -1744,12 +1862,7 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
                 .collect()
         })
         .unwrap_or_default();
-    let param = |name: &str| {
-        params
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.clone())
-    };
+    let param = |name: &str| param_of(&params, name);
     let mut request = Request::from_parts(parts, body);
 
     let Some(key) = key else {
@@ -1798,19 +1911,13 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
             crate::routes::ws::record_ws_auth_failure("not_authorized");
         }
         if let Audit::Action { action, .. } = row.audit {
-            // Inside the `/v1` nest `request.uri()` has the prefix stripped;
-            // the path the client called is in `OriginalUri`. It holds names
-            // and ids only.
-            let request_path = request
-                .extensions()
-                .get::<axum::extract::OriginalUri>()
-                .map(|u| u.0.path().to_string())
-                .unwrap_or_else(|| request.uri().path().to_string());
+            let known = KnownParams::of(&state, &key, &params).await;
             let event = AuditEvent::denied(
                 action,
                 None,
-                serde_json::json!({ "reason": reason, "path": request_path }),
+                serde_json::json!({ "reason": reason, "path": known.path(&matched_path) }),
             );
+            let tenant = known.tenant(&params, tenant.as_deref());
             audit::record(&state, &key, tenant.as_deref(), event).await;
         }
         return deny_response(reason);
