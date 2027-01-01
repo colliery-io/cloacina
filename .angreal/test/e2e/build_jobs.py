@@ -143,6 +143,12 @@ def _write_private(path: Path, value: str) -> None:
         "running the checks of the 'Build Jobs e2e (kind)' CI lane without kind",
     ],
     when_not_to_use=["unit testing", "running without docker", "the standing cluster"],
+    tool=angreal.ToolDescription(
+        "Starts a k3s cluster in Docker with a compose project of its own. At the end it removes the "
+        "containers and the volumes of that project, and nothing of a different project. "
+        "With `--no-cleanup` they stay.",
+        risk_level="destructive",
+    ),
 )
 @angreal.argument(name="no_cleanup", long="no-cleanup", takes_value=False, is_flag=True,
                   help="Keep the k3s cluster, its volumes and the images")

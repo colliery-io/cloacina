@@ -38,8 +38,8 @@
 //!
 //!   Of the eligible agents, the agent with the least free memory wins. Then
 //!   the agent with the most free slots wins, then the lowest agent id. When
-//!   no agent is eligible, the task row records why, and the task waits. For
-//!   some plugin interface mismatches the task fails at once.
+//!   no agent is eligible, the task row records why, and the task waits. When
+//!   the package needs a new build and none can come, the task fails at once.
 
 use cloacina::registry::PackageTaskSettings;
 use std::sync::Arc;
@@ -76,7 +76,8 @@ use std::collections::BTreeSet;
 use tracing::{debug, info, warn};
 
 use crate::agent_registry::{
-    AgentRegistry, TaskDemand, fleet_load, over_committed, select_fleet_agent,
+    AgentRegistry, InterfaceMiss, TaskDemand, fleet_load, interface_miss, over_committed,
+    select_fleet_agent,
 };
 use crate::fleet_coordinator::FleetCoordinator;
 use cloacina_service_dal::ServiceDal;
@@ -1554,8 +1555,8 @@ impl FleetExecutor {
     /// (CLOACINA-T-1148), and the task waits with its attempt kept
     /// (CLOACINA-T-1012).
     ///
-    /// CLOACINA-T-1085: see
-    /// [`fail_for_plugin_interface`](Self::fail_for_plugin_interface).
+    /// A task whose package needs a new build waits for it, or fails: see
+    /// [`interface_miss`].
     async fn wait_for_an_agent(
         &self,
         run: &Dispatch<'_>,
@@ -1566,7 +1567,7 @@ impl FleetExecutor {
         let event = run.event;
         let package_interface = pinned.package.plugin_interface_version;
         let demand = pinned.demand();
-        let reason = crate::agent_registry::wait_reason(
+        let mut reason = crate::agent_registry::wait_reason(
             snapshot,
             &pinned.task_tenant,
             runnable_triples,
@@ -1574,8 +1575,12 @@ impl FleetExecutor {
             package_interface,
         );
         if reason.code == TaskWaitReason::PLUGIN_INTERFACE {
-            if let Some(failed) = self.fail_for_plugin_interface(run, pinned, &reason).await {
-                return failed;
+            match interface_miss(&reason.message, &pinned.package) {
+                InterfaceMiss::WaitForAgent => {}
+                InterfaceMiss::WaitForBuild(message) => reason.message = message,
+                InterfaceMiss::Fail(message) => {
+                    return self.fail_for_plugin_interface(run, pinned, message).await;
+                }
             }
             info!(
                 task_id = %event.task_execution_id,
@@ -1595,21 +1600,14 @@ impl FleetExecutor {
         self.defer_for_capacity(event, &reason).await
     }
 
-    /// CLOACINA-T-1085: a package of another plugin interface than the
-    /// interface of this server, with no live agent of its interface, fails at
-    /// once. The error gives the reason and the next step, and the task gets
-    /// no retry. `None`: the task waits for an agent.
+    /// CLOACINA-T-1085: no agent and no new build can run the package. The task
+    /// fails at once with `message` and gets no retry.
     async fn fail_for_plugin_interface(
         &self,
         run: &Dispatch<'_>,
         pinned: &PinnedTask,
-        reason: &TaskWaitReason,
-    ) -> Option<ExecutionResult> {
-        let message = crate::agent_registry::fails_at_once_reason(
-            &reason.message,
-            pinned.package.plugin_interface_version,
-            pinned.package.needs_new_build.as_deref(),
-        )?;
+        message: String,
+    ) -> ExecutionResult {
         warn!(
             task_id = %run.event.task_execution_id,
             package = %pinned.namespace.package_name,
@@ -1619,7 +1617,7 @@ impl FleetExecutor {
             max_attempts: 0,
             ..pinned.retry_policy.clone()
         };
-        Some(self.fail(run, &no_retries, message).await)
+        self.fail(run, &no_retries, message).await
     }
 
     /// Writes the placement of the task on `agent_id`, under the claim of

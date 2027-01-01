@@ -312,6 +312,12 @@ def _install_previous(world, previous, kubeconfig):
         "printing which release the run upgrades from with --plan (no cluster)",
     ],
     when_not_to_use=["unit testing", "a host where the standing deployment holds ports 6443 and 5050"],
+    tool=angreal.ToolDescription(
+        "Starts a k3s cluster in Docker with a compose project of its own. At the end it removes the "
+        "containers and the volumes of that project, and nothing of a different project. "
+        "With `--no-cleanup` they stay. `--dry-run` and `--plan` start and remove nothing.",
+        risk_level="destructive",
+    ),
 )
 @angreal.argument(name="dry_run", long="dry-run", takes_value=False, is_flag=True,
                   help="Parse the feature and check step coverage; start no containers")

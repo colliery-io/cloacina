@@ -662,7 +662,7 @@ mod refusals {
                     memory_bytes: None,
                     agent_version: None,
                     protocol_version: None,
-                    plugin_interface_version: None,
+                    plugin_interface_version: Some(cloacina::fleet::PLUGIN_INTERFACE_VERSION),
                 },
                 Vec::new(),
                 // CLOACINA-T-1050: the agent's tenant is its key's.
@@ -3466,6 +3466,91 @@ mod refusals {
                     .unwrap()
                     .is_empty()
             );
+        }
+
+        /// The interface state of the stored build of `full_pkg`.
+        async fn set_interface(dal: &DAL, built_for: u32, checked_for: Option<u32>) {
+            use cloacina::database::schema::unified::workflow_packages;
+            use diesel::prelude::*;
+            let set: Result<usize, diesel::result::Error> =
+                cloacina::interact_on_backend!(dal, |conn| {
+                    diesel::update(
+                        workflow_packages::table
+                            .filter(workflow_packages::package_name.eq("full_pkg")),
+                    )
+                    .set((
+                        workflow_packages::plugin_interface_version.eq(Some(built_for as i32)),
+                        workflow_packages::interface_checked_for.eq(checked_for.map(|v| v as i32)),
+                    ))
+                    .execute(conn)
+                });
+            assert_eq!(set.unwrap(), 1);
+        }
+
+        /// CLOACINA-T-1774: after an upgrade, only new agents are live and the
+        /// compiler has not built the package again. The task waits with its
+        /// attempt, and it runs after the build.
+        #[tokio::test]
+        async fn a_task_waits_for_the_new_build_of_its_package_and_then_runs() {
+            let server = cloacina::fleet::PLUGIN_INTERFACE_VERSION;
+            let stack = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+            let event = waiting_task(&stack.dal).await;
+            set_interface(&stack.dal, server - 1, Some(server - 1)).await;
+
+            stack
+                .executor
+                .execute(event.clone())
+                .await
+                .expect("the dispatch returns");
+            let after = row(&stack.dal, &event).await;
+            assert_eq!(after.status, "Ready", "the task waits; it did not fail");
+            assert_eq!(after.attempt, 1, "a wait uses no attempt");
+            assert_eq!(after.last_error, None, "a wait is not an error");
+            assert_eq!(
+                after.wait_reason.as_deref(),
+                Some(TaskWaitReason::PLUGIN_INTERFACE)
+            );
+            assert_eq!(packets_sent(&stack).await, 0);
+
+            // The compiler built it again, in place.
+            set_interface(&stack.dal, server, Some(server)).await;
+            let executor = stack.executor.clone();
+            let dispatched = event.clone();
+            let run = tokio::spawn(async move { executor.execute(dispatched).await });
+            agent_reports_on_attempt(
+                &stack,
+                &event,
+                0,
+                AgentOutcome::Success {
+                    context: serde_json::json!({}),
+                    removed_keys: Vec::new(),
+                },
+                None,
+                1,
+            )
+            .await;
+            run.await.unwrap().expect("the dispatch returns a result");
+            assert_eq!(row(&stack.dal, &event).await.status, "Completed");
+        }
+
+        /// CLOACINA-T-1085: the compiler checked the package and it still has
+        /// the old interface. No build comes, so the task fails at once.
+        #[tokio::test]
+        async fn a_task_fails_when_the_compiler_could_not_build_its_package_again() {
+            let server = cloacina::fleet::PLUGIN_INTERFACE_VERSION;
+            let stack = stack(RetryPolicy::builder().max_attempts(3).build()).await;
+            let event = waiting_task(&stack.dal).await;
+            set_interface(&stack.dal, server - 1, Some(server)).await;
+
+            stack
+                .executor
+                .execute(event.clone())
+                .await
+                .expect("the dispatch returns");
+            let after = row(&stack.dal, &event).await;
+            assert_eq!(after.status, "Failed", "no retry can help");
+            let error = after.last_error.expect("the task has an error");
+            assert!(error.contains("publish the package again"), "{error}");
         }
 
         /// A run that binds a secret that the package does not declare
