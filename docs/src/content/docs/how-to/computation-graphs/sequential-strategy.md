@@ -100,7 +100,19 @@ While the reactor pauses, the executor does not drain the queue.
 
 ### Crash recovery
 
-The reactor saves the queue to the DAL before each drain. If the process crashes during a drain, the reactor loads the remaining items again at restart and runs them. Thus the Sequential strategy delivers each boundary at least once.
+The reactor saves the queue to the DAL before each drain. If the process crashes during a drain, the reactor loads the remaining items again at restart and runs them. It does not wait for a new boundary. Thus the Sequential strategy delivers each boundary in the saved queue at least once.
+
+A boundary whose run failed leaves the queue. It does not run again, also not after a restart. To repeat the work after a failure, put the retry in the graph, or send the event again.
+
+A graph of a different package also gets the saved queue. A server, a daemon and an agent first load all the packages that they have. The reactor fires after that. During the load, the reactor takes new boundaries and keeps them in the queue. If a package does not load, its graph does not get the saved queue. The reactor waits 5 minutes at most.
+
+If your program loads the graphs itself through `ComputationGraphScheduler`, hold the reactor:
+
+1. Call `hold_first_fires` before you load the reactor.
+2. Load the reactor and bind each graph.
+3. Drop the value that `hold_first_fires` returned.
+
+Without that call, a reactor with a saved queue waits for its first graph only, and 10 seconds at most.
 
 ### The queue on a server
 

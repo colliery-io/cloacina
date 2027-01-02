@@ -34,21 +34,30 @@ use crate::memory::{AgentMemory, Watchdog};
 const CRASH_FILE_ENV: &str = "CLOACINA_AGENT_TEST_REACTOR_CRASH";
 
 /// The declaration of `graph` with a graph function of the test. The function
-/// ends the worker when the crash file is there. Else it completes with no
-/// output.
+/// ends the worker when the crash file is there. Else its output is the name of
+/// the graph. A graph with a name that starts with `slow` takes 0.5 seconds to
+/// load.
 pub(crate) fn test_declaration(
     graph: &GraphPackageMetadata,
 ) -> Result<ComputationGraphDeclaration, String> {
+    let name = graph.graph_name.clone();
+    if name.starts_with("slow") {
+        std::thread::sleep(Duration::from_millis(500));
+    }
     packaging_bridge::declaration_with_graph_fn(
         graph,
-        Arc::new(|_cache| {
+        Arc::new(move |_cache| {
+            let name = name.clone();
             Box::pin(async move {
                 if let Ok(file) = std::env::var(CRASH_FILE_ENV)
                     && std::fs::remove_file(&file).is_ok()
                 {
                     std::process::exit(9);
                 }
-                cloacina::computation_graph::GraphResult::completed(Vec::new())
+                cloacina::computation_graph::GraphResult::completed_with_json(
+                    Vec::new(),
+                    vec![serde_json::json!(name)],
+                )
             })
         }),
         None,
@@ -157,6 +166,67 @@ async fn a_worker_does_not_load_a_polling_accumulator_with_no_poll_function() {
         scheduler.list_reactors().await.is_empty(),
         "the reactor is not loaded"
     );
+}
+
+/// CLOACINA-T-1796: a reactor that starts from a checkpoint fires after the
+/// bind of the graph of each package. Here the package of the graph loads after
+/// the package of the reactor, and takes longer than the start of the reactor.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restored_reactor_fires_with_the_graph_of_a_later_package() {
+    use cloacina::reactor::endpoints::EndpointScope;
+    use cloacina::reactor::state_store::StateStore as _;
+    let graph = "slow_graph";
+    let reactor = "shared_rx";
+    let store = MemoryStateStore::new();
+    store
+        .save_reactor_state(
+            reactor,
+            bincode::serialize(&HashMap::from([("alpha".to_string(), vec![49u8])])).unwrap(),
+            b"{}".to_vec(),
+            None,
+        )
+        .await
+        .unwrap();
+    let store = MemoryStateStore::restored(store.snapshot().1);
+
+    let mut packet = start_packet(graph, 1);
+    packet.reactor_name = reactor.to_string();
+    let mut publisher = packet.packages[0].clone();
+    publisher.graph = None;
+    publisher.reactor = Some(cloacina::cloacina_workflow_plugin::ReactorPackageMetadata {
+        name: reactor.to_string(),
+        package_name: "publisher".to_string(),
+        reaction_mode: "when_any".to_string(),
+        accumulators: vec![passthrough("alpha"), passthrough("beta")],
+        criteria_accumulators: Vec::new(),
+        member: None,
+    });
+    packet.packages[0].graph.as_mut().unwrap().trigger_reactor = Some(reactor.to_string());
+    packet.packages.insert(0, publisher);
+    let job = ReactorJob {
+        packet,
+        packages: vec![given_package(graph), given_package(graph)],
+        work_dir: PathBuf::new(),
+        log_format: "text".to_string(),
+        max_unpacked_bytes: 0,
+        checkpoint: None,
+        test_graph: true,
+    };
+    let registry = EndpointRegistry::new();
+    let scheduler = ComputationGraphScheduler::new(registry.clone())
+        .with_state_store(store.into(), Some("public"));
+
+    load_parts(&job, &scheduler).await.expect("the job loads");
+
+    let handle = registry
+        .get_reactor_handle(reactor, EndpointScope::tenant("public"))
+        .await
+        .expect("the reactor runs");
+    wait_for("the restored fire", || handle.stats().0 > 0).await;
+    let fires = handle.stats.recent_fires(10);
+    assert_eq!(fires.len(), 1);
+    assert_eq!(fires[0].outputs, [serde_json::json!(graph)]);
+    scheduler.shutdown_all().await;
 }
 
 fn event(accumulator: &str, json: &str) -> String {

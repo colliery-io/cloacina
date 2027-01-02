@@ -53,11 +53,21 @@ pub enum BuildWait {
     },
 }
 
+/// The rows of a tenant that wait on a cap.
+#[derive(Debug)]
+struct Capped {
+    wait: BuildWait,
+    /// How many rows wait.
+    rows: u64,
+    /// When the pass read the queue of the tenant.
+    at: Instant,
+}
+
 /// The builds that wait, as the last ticks of the build pass saw them.
 #[derive(Debug, Default)]
 pub struct BuildWaits {
     /// For each tenant with rows that wait on a cap: that cap and its limit.
-    capped: Mutex<HashMap<String, (BuildWait, Instant)>>,
+    capped: Mutex<HashMap<String, Capped>>,
     /// For each package whose build did not start: how many tries, and when
     /// the last one was.
     failed_starts: Mutex<HashMap<Uuid, (u32, Instant)>>,
@@ -78,24 +88,39 @@ impl BuildWaits {
         }
         locked(&self.capped)
             .get(tenant)
-            .filter(|(_, at)| at.elapsed() < KNOWN_FOR)
-            .map(|(wait, _)| *wait)
+            .filter(|c| c.at.elapsed() < KNOWN_FOR)
+            .map(|c| c.wait)
     }
 
-    /// Records the plan of a tick: the tenants whose rows wait on a cap.
-    pub(super) fn record_plan(&self, waiting: &[(String, u64, Cap)], caps: &BuildCaps) {
-        let now = Instant::now();
-        *locked(&self.capped) = waiting
-            .iter()
-            .map(|(tenant, _, cap)| {
-                let max = match cap {
-                    Cap::Tenant => caps.per_tenant,
-                    Cap::Cluster => caps.cluster,
-                };
-                (tenant.clone(), (BuildWait::Cap { cap: *cap, max }, now))
-            })
-            .collect();
+    /// Records the plan of a tick: the tenants whose rows wait on a cap. A
+    /// tenant in `unread`, whose queue the tick could not read, keeps its last
+    /// entry (CLOACINA-T-1791). Returns how many rows wait, over all tenants.
+    pub(super) fn record_plan(
+        &self,
+        waiting: &[(String, u64, Cap)],
+        unread: &[String],
+        caps: &BuildCaps,
+    ) -> u64 {
         locked(&self.failed_starts).retain(|_, (_, at)| at.elapsed() < KNOWN_FOR);
+        let at = Instant::now();
+        let mut capped = locked(&self.capped);
+        capped.retain(|tenant, c| unread.contains(tenant) && c.at.elapsed() < KNOWN_FOR);
+        capped.extend(waiting.iter().map(|(tenant, rows, cap)| {
+            let max = match cap {
+                Cap::Tenant => caps.per_tenant,
+                Cap::Cluster => caps.cluster,
+            };
+            let wait = BuildWait::Cap { cap: *cap, max };
+            (
+                tenant.clone(),
+                Capped {
+                    wait,
+                    rows: *rows,
+                    at,
+                },
+            )
+        }));
+        capped.values().map(|c| c.rows).sum()
     }
 
     /// Records a start of the build of the package `id` that failed.

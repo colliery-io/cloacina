@@ -227,6 +227,9 @@ async fn load_parts(job: &ReactorJob, scheduler: &ComputationGraphScheduler) -> 
     if packet.packages.len() != job.packages.len() {
         return Err("the reactor job does not have the files of each package".into());
     }
+    // CLOACINA-T-1796: the reactor fires when the graph of each package is
+    // bound.
+    let _hold = scheduler.hold_first_fires(packet.tenant_id.as_deref());
     for (part, package) in packet.packages.iter().zip(&job.packages) {
         if let Err(e) = load_part(job, part, package, scheduler).await {
             return Err(format!(

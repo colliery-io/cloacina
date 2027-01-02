@@ -94,7 +94,7 @@ async fn no_maintenance_build_starts_while_each_due_package_waits_for_its_fetch(
         plan_builds(&mine, &[], caps).starts
     };
 
-    let before = starts(&rows.queues().await.expect("queues"));
+    let before = starts(&rows.queues().await.expect("queues").read);
     assert!(
         before.len() == 1 && before[0].maintenance,
         "a due package starts a maintenance build: {before:?}"
@@ -107,7 +107,7 @@ async fn no_maintenance_build_starts_while_each_due_package_waits_for_its_fetch(
             .await
             .unwrap()
     );
-    let waiting = starts(&rows.queues().await.expect("queues"));
+    let waiting = starts(&rows.queues().await.expect("queues").read);
     assert!(waiting.is_empty(), "{waiting:?}");
     assert!(
         rows.maintenance_limits(&tenant)
@@ -123,7 +123,7 @@ async fn no_maintenance_build_starts_while_each_due_package_waits_for_its_fetch(
             .await
             .unwrap()
     );
-    let after = starts(&rows.queues().await.expect("queues"));
+    let after = starts(&rows.queues().await.expect("queues").read);
 
     tenant_db.close();
     let _ = admin.remove_tenant(&tenant, &tenant).await;

@@ -927,7 +927,16 @@ impl RegistryReconciler {
 
     /// Runs one pass. The caller holds `pass_lock`.
     async fn reconcile_pass(&self) -> Result<ReconcileResult, RegistryError> {
+        // CLOACINA-T-1796: a reactor that this pass starts fires after the
+        // pass, when the graphs of the other packages are bound.
+        let hold = self
+            .graph_scheduler
+            .read()
+            .await
+            .as_ref()
+            .map(|scheduler| scheduler.hold_first_fires(self.tenant_scope().tenant_id));
         let result = self.reconcile_inner().await;
+        drop(hold);
         // CLOACINA-T-1697: also after an error, so no schedule stays for a
         // version that this pass did not load.
         self.delete_replaced_schedules().await;

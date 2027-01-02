@@ -332,7 +332,9 @@ side when a terminal event arrives.
 
 A `push` frame on `ops_metrics:global` has the kind `ops_metrics`. Its payload
 is one JSON snapshot. While the recipient has a subscriber, the server sends a
-snapshot each 5 seconds. Only the newest snapshot is of use.
+snapshot each 5 seconds. Only the newest snapshot is of use. When the server
+cannot read a part, that part keeps its last value. When the part has no value
+yet, the server sends no snapshot.
 
 | Field | Content |
 |---|---|

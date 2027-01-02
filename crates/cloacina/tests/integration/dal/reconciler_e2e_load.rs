@@ -468,8 +468,23 @@ impl GraphServer {
     async fn start(fixture: &mut TestFixture) -> Self {
         fixture.reset_database().await;
         fixture.initialize().await;
+        let endpoints = EndpointRegistry::new();
+        Self::with_scheduler(fixture, ComputationGraphScheduler::new(endpoints))
+    }
+
+    /// A server that stores the state of its reactors, with its endpoints.
+    async fn start_with_state(fixture: &mut TestFixture) -> (Self, EndpointRegistry) {
+        fixture.reset_database().await;
+        fixture.initialize().await;
+        let endpoints = EndpointRegistry::new();
+        let dal = cloacina::dal::DAL::new(fixture.get_database());
+        let scheduler = ComputationGraphScheduler::with_dal(endpoints.clone(), dal);
+        (Self::with_scheduler(fixture, scheduler), endpoints)
+    }
+
+    fn with_scheduler(fixture: &TestFixture, scheduler: ComputationGraphScheduler) -> Self {
         let db = fixture.get_database();
-        let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
+        let scheduler = Arc::new(scheduler);
         let (_, stopped) = watch::channel(false);
         let reconciler = RegistryReconciler::new(
             Arc::new(Self::registry(&db)),
@@ -583,6 +598,65 @@ async fn a_graph_and_the_reactor_of_another_package_load_in_each_order() {
     assert_eq!(pass.packages_failed, vec![]);
     assert_eq!(server.graphs().await, ["subscriber_graph"]);
     server.scheduler.shutdown_all().await;
+}
+
+/// CLOACINA-T-1796: the first pass of a server after a restart. The reactor has
+/// a stored event, and its package loads before the package of the graph. The
+/// reactor fires with that graph. A reactor with no graph fires on it after the pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial]
+async fn the_stored_event_of_a_reactor_waits_for_the_graph_of_another_package() {
+    let db = get_or_init_fixture().await;
+    let mut db = db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for with_graph in [true, false] {
+        let (server, endpoints) = GraphServer::start_with_state(&mut db).await;
+        server.publish(PUBLISHER, "1.0.0").await;
+        if with_graph {
+            server.publish(SUBSCRIBER, "1.0.0").await;
+        }
+        let event = cloacina::computation_graph::types::serialize(&br#"{"value":5.0}"#.to_vec());
+        let cache = std::collections::HashMap::from([("beta".to_string(), event.unwrap())]);
+        cloacina::dal::DAL::new(server.db.clone())
+            .checkpoint()
+            .save_reactor_state(
+                "shared_rx",
+                serde_json::to_vec(&cache).unwrap(),
+                br#"{"beta":true}"#.to_vec(),
+                None,
+            )
+            .await
+            .expect("store the event");
+
+        // The graphs of the reactor at its first fire. 5 seconds is less than the
+        // wait for a first graph, which is for a load with no pass.
+        let first_fire = async {
+            for _ in 0..500 {
+                let reactor = endpoints
+                    .get_reactor_handle("shared_rx", EndpointScope::tenant("public"))
+                    .await;
+                if let Some(fires) = reactor.map(|r| r.stats.recent_fires(10))
+                    && !fires.is_empty()
+                {
+                    return Some((fires, server.graphs().await));
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            None
+        };
+        let (pass, first_fire) = tokio::join!(server.reconciler.reconcile(), first_fire);
+        assert_eq!(pass.expect("reconcile").packages_failed, vec![]);
+        let (fires, graphs) = first_fire.expect("the reactor fires");
+        assert_eq!(fires.len(), 1, "with_graph {with_graph}");
+        assert!(fires[0].ok);
+        assert_eq!(fires[0].inputs["beta"], serde_json::json!({"value": 5.0}));
+        let expected: &[&str] = if with_graph {
+            &["subscriber_graph"]
+        } else {
+            &[]
+        };
+        assert_eq!(graphs, expected, "the graphs at the first fire");
+        server.scheduler.shutdown_all().await;
+    }
 }
 
 /// CLOACINA-T-1767: a graph whose reactor no package has fails, and the

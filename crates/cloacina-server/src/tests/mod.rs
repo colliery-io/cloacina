@@ -168,6 +168,9 @@ mod task_order;
 /// The tasks route gives why a task waits (CLOACINA-T-1148).
 mod wait_reason;
 
+/// A tenant that the server cannot read is not idle (CLOACINA-T-1791).
+mod unread_tenant;
+
 /// A build that a node or k3s restart lost builds again, and the retries
 /// have a limit (CLOACINA-T-1591).
 mod build_retry;
@@ -1232,7 +1235,7 @@ async fn agent_roster_selection_and_reclaim_see_other_replicas_agents() {
     let chosen = crate::agent_registry::select_fleet_agent(
         &live_b,
         &Some(tenant.clone()),
-        &None,
+        &cloacina_server_fleet::package_needs::PackageNeeds::default(),
         &crate::agent_registry::TaskDemand::pool(cloacina_api_types::DEFAULT_AGENT_POOL),
         &crate::agent_registry::FleetLoad::new(),
     )

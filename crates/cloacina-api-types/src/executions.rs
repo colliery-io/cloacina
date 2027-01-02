@@ -337,7 +337,7 @@ pub struct TaskExecutionDetail {
 /// message. The codes of this release: `plugin_interface`, `no_agent`,
 /// `platform`, `too_large`, `no_capacity`, `agent_refused`,
 /// `artifact_fetch`, `dispatch_retry`, `secret_keys`, `pool_at_max`,
-/// `tenant_agent_limit`.
+/// `tenant_agent_limit`, `task_not_loaded`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TaskWaitReason {
@@ -366,8 +366,8 @@ impl TaskWaitReason {
     pub const AGENT_REFUSED: &'static str = "agent_refused";
     /// The agent could not fetch the package artifact.
     pub const ARTIFACT_FETCH: &'static str = "artifact_fetch";
-    /// The server could not read the tasks in flight or write the placement;
-    /// it tries again.
+    /// The server could not read the tasks in flight or the builds of the
+    /// package, or write the placement. It tries again.
     pub const DISPATCH_RETRY: &'static str = "dispatch_retry";
     /// The execution of the task binds a secret, and its agent has no
     /// one-time key left. The agent adds keys at its next heartbeat.
@@ -378,6 +378,10 @@ impl TaskWaitReason {
     /// The task's tenant is at its agent limit, and the autoscaler holds back
     /// the agents its pool `default` needs.
     pub const TENANT_AGENT_LIMIT: &'static str = "tenant_agent_limit";
+
+    /// The process that schedules the execution has not loaded the code of the
+    /// task. For example, the crate or the package has a different name now.
+    pub const TASK_NOT_LOADED: &'static str = "task_not_loaded";
 
     /// Every code of this release.
     pub const CODES: &'static [&'static str] = &[
@@ -392,6 +396,7 @@ impl TaskWaitReason {
         Self::SECRET_KEYS,
         Self::POOL_AT_MAX,
         Self::TENANT_AGENT_LIMIT,
+        Self::TASK_NOT_LOADED,
     ];
 
     /// The codes the autoscaler writes: a scale-up held back by a max.

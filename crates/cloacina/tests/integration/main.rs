@@ -49,6 +49,7 @@ pub mod packaged_task_logs;
 pub mod packaging;
 pub mod packaging_inspection;
 pub mod primitive_only_packaging;
+pub mod reactor_restart;
 pub mod registry_simple_functional_test;
 pub mod registry_storage_tests;
 pub mod registry_workflow_registry_tests;

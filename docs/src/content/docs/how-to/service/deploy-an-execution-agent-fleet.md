@@ -152,7 +152,8 @@ Each reactor runs in a worker process on one agent for as long as it stays
 loaded
 ([Reactors on agents](../../../explanation/service/execution-agent-fleet/#reactors-on-agents)).
 With an actuator, the server keeps one agent for such a tenant. With agents
-that you run yourself, keep one running.
+that you run yourself, keep one running. The package must have a build for the
+platform of that agent.
 
 A reactor holds one slot of its agent all the time: count one slot for each
 reactor of the tenant in `--max-concurrency`. A `{{ VAR }}` in the config of

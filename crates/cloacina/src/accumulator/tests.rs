@@ -1462,3 +1462,261 @@ async fn test_each_runtime_with_a_full_boundary_channel_ends_at_shutdown() {
         );
     }
 }
+
+/// CLOACINA-T-1792: the snapshot of a batch accumulator keeps a sent batch
+/// until the reactor answers its barrier. A batch that the reactor did not
+/// store leaves the snapshot with the next batch that it stores.
+#[tokio::test]
+async fn test_a_sent_batch_stays_in_the_snapshot_until_the_reactor_stores_it() {
+    struct All;
+    impl BatchAccumulator for All {
+        type Output = Vec<Vec<u8>>;
+        fn process_batch(&mut self, events: Vec<Vec<u8>>) -> Option<Vec<Vec<u8>>> {
+            Some(events)
+        }
+    }
+    async fn snapshot_is(handle: &CheckpointHandle, expected: &[u8]) {
+        let expected: Vec<Vec<u8>> = expected.iter().map(|e| vec![*e]).collect();
+        let mut last = None;
+        for _ in 0..100 {
+            last = handle.load::<Vec<Vec<u8>>>().await.unwrap();
+            if last.as_ref() == Some(&expected) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the snapshot is {last:?}, not {expected:?}");
+    }
+
+    let ((mut ctx, _, shutdown_tx), _store) = make_stored_ctx("acc");
+    let barriers = PersistBarriers::default();
+    let (boundary_tx, mut boundary_rx) = mpsc::channel(10);
+    ctx.output = BoundarySender::with_freshness(
+        boundary_tx,
+        SourceName::new("acc"),
+        FreshnessHandle::of_reactor(barriers.clone()),
+    );
+    let stored = ctx.checkpoint.clone().unwrap();
+    let (socket_tx, socket_rx) = mpsc::channel::<Vec<u8>>(8);
+    let (_flush_tx, flush_rx) = flush_signal();
+    let runtime = tokio::spawn(batch_accumulator_runtime(
+        All,
+        ctx,
+        socket_rx,
+        flush_rx,
+        BatchAccumulatorConfig {
+            flush_interval: None,
+            max_buffer_size: Some(1),
+        },
+    ));
+    let answer = || barriers.lock().unwrap().pop_front().expect("one waiter");
+
+    for event in [1, 2] {
+        socket_tx.send(vec![event]).await.unwrap();
+        next_boundary(&mut boundary_rx).await;
+        let (source, _) = boundary_rx.recv().await.unwrap();
+        assert_eq!(
+            source.as_str(),
+            crate::reactor::runtime::PERSIST_BARRIER_SOURCE
+        );
+    }
+    snapshot_is(&stored, &[1, 2]).await;
+    // The reactor cannot store the first batch, and stores the second.
+    drop(answer());
+    answer().send(()).unwrap();
+    snapshot_is(&stored, &[1]).await;
+    socket_tx.send(vec![3]).await.unwrap();
+    next_boundary(&mut boundary_rx).await;
+    snapshot_is(&stored, &[1, 3]).await;
+    answer().send(()).unwrap();
+    snapshot_is(&stored, &[]).await;
+
+    // A batch whose answer comes after the shutdown signal leaves it too.
+    socket_tx.send(vec![4]).await.unwrap();
+    next_boundary(&mut boundary_rx).await;
+    next_boundary(&mut boundary_rx).await;
+    snapshot_is(&stored, &[4]).await;
+    shutdown_tx.send(true).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    answer().send(()).unwrap();
+    runtime.await.unwrap();
+    snapshot_is(&stored, &[]).await;
+}
+
+/// CLOACINA-T-1792: the shutdown signal comes while a batch waits for room in
+/// the channel. The batch before it has its answer and leaves the snapshot.
+#[tokio::test]
+async fn test_a_stop_during_a_send_settles_the_batches_before_it() {
+    struct First;
+    impl BatchAccumulator for First {
+        type Output = Vec<u8>;
+        fn process_batch(&mut self, mut events: Vec<Vec<u8>>) -> Option<Vec<u8>> {
+            events.pop()
+        }
+    }
+    let ((mut ctx, _, shutdown_tx), _store) = make_stored_ctx("acc");
+    let barriers = PersistBarriers::default();
+    let (boundary_tx, _boundary_rx) = mpsc::channel(2);
+    ctx.output = BoundarySender::with_freshness(
+        boundary_tx,
+        SourceName::new("acc"),
+        FreshnessHandle::of_reactor(barriers.clone()),
+    );
+    let stored = ctx.checkpoint.clone().unwrap();
+    let (socket_tx, socket_rx) = mpsc::channel::<Vec<u8>>(8);
+    let (_flush_tx, flush_rx) = flush_signal();
+    let runtime = tokio::spawn(batch_accumulator_runtime(
+        First,
+        ctx,
+        socket_rx,
+        flush_rx,
+        BatchAccumulatorConfig {
+            flush_interval: None,
+            max_buffer_size: Some(1),
+        },
+    ));
+    socket_tx.send(vec![1]).await.unwrap();
+    socket_tx.send(vec![2]).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let answer = barriers.lock().unwrap().pop_front().expect("one waiter");
+    answer.send(()).unwrap();
+    shutdown_tx.send(true).unwrap();
+    runtime.await.unwrap();
+    assert_eq!(
+        stored.load::<Vec<Vec<u8>>>().await.unwrap(),
+        Some(vec![vec![2]])
+    );
+}
+
+/// CLOACINA-T-1794: a stream source gets the count of an event when the stored
+/// state of the reactor has it, and not before.
+#[tokio::test]
+async fn test_a_source_event_is_told_only_when_the_reactor_stored_it() {
+    /// Event 0 gives no boundary. The save of the own state fails on event 9.
+    struct Picky(u8);
+    #[async_trait::async_trait]
+    impl Accumulator for Picky {
+        type Output = Vec<u8>;
+        fn process(&mut self, event: Vec<u8>) -> Option<Vec<u8>> {
+            self.0 = event[0];
+            (self.0 != 0).then_some(event)
+        }
+        async fn save_state(&mut self, _: &AccumulatorContext) -> Result<(), AccumulatorError> {
+            match self.0 {
+                9 => Err(AccumulatorError::Checkpoint("no".to_string())),
+                _ => Ok(()),
+            }
+        }
+    }
+    /// Pushes what the test gives it. Keeps the count that it knew at its stop.
+    struct FedSource {
+        feed: mpsc::Receiver<u8>,
+        ack: Arc<ToldAck>,
+        at_stop: Arc<AtomicU64>,
+    }
+    #[async_trait::async_trait]
+    impl EventSource for FedSource {
+        async fn run(
+            mut self,
+            events: mpsc::Sender<Vec<u8>>,
+            mut shutdown: watch::Receiver<bool>,
+        ) -> Result<(), AccumulatorError> {
+            loop {
+                tokio::select! {
+                    Some(event) = self.feed.recv() => {
+                        let _ = events.send(vec![event]).await;
+                    }
+                    _ = shutdown.changed() => break,
+                }
+            }
+            let told = self.ack.0.load(Ordering::SeqCst);
+            self.at_stop.store(told, Ordering::SeqCst);
+            Ok(())
+        }
+        fn ack(&self) -> Option<Arc<dyn SourceAck>> {
+            Some(self.ack.clone())
+        }
+    }
+
+    let (mut ctx, _, shutdown_tx) = make_state_ctx("acc");
+    let store = Arc::new(crate::reactor::runtime::tests::RecordingStore::default());
+    ctx.checkpoint = Some(CheckpointHandle::new(
+        crate::reactor::state_store::StateHandle::new(store),
+        "graph".to_string(),
+        "acc".to_string(),
+    ));
+    let barriers = PersistBarriers::default();
+    let (boundary_tx, _boundaries) = mpsc::channel(64);
+    ctx.output = BoundarySender::with_freshness(
+        boundary_tx,
+        SourceName::new("acc"),
+        FreshnessHandle::of_reactor(barriers.clone()),
+    );
+    let (feed, fed) = mpsc::channel(8);
+    let (_socket_tx, socket_rx) = mpsc::channel::<Vec<u8>>(1);
+    let told = Arc::new(ToldAck::default());
+    let at_stop = Arc::new(AtomicU64::new(0));
+    let runtime = tokio::spawn(accumulator_runtime_with_source(
+        Picky(0),
+        ctx,
+        socket_rx,
+        AccumulatorRuntimeConfig::default(),
+        FedSource {
+            feed: fed,
+            ack: told.clone(),
+            at_stop: at_stop.clone(),
+        },
+    ));
+    let settle = || tokio::time::sleep(std::time::Duration::from_millis(50));
+    let answer = || barriers.lock().unwrap().pop_front().expect("one waiter");
+    let count = || told.0.load(Ordering::SeqCst);
+
+    feed.send(1).await.unwrap();
+    settle().await;
+    assert_eq!(
+        count(),
+        0,
+        "the reactor has the event, and did not store it"
+    );
+    answer().send(()).unwrap();
+    settle().await;
+    assert_eq!(count(), 1);
+
+    // The write for event 2 fails. Event 3 has no boundary, and comes after.
+    feed.send(2).await.unwrap();
+    settle().await;
+    drop(answer());
+    settle().await;
+    feed.send(0).await.unwrap();
+    settle().await;
+    assert_eq!(count(), 1);
+    // The next stored state covers the three. Event 5 has no boundary.
+    feed.send(4).await.unwrap();
+    feed.send(0).await.unwrap();
+    settle().await;
+    assert_eq!(count(), 1);
+    answer().send(()).unwrap();
+    settle().await;
+    assert_eq!(count(), 5);
+
+    // The own state of the accumulator has event 6 only after the next save.
+    feed.send(9).await.unwrap();
+    settle().await;
+    answer().send(()).unwrap();
+    settle().await;
+    assert_eq!(count(), 5);
+    feed.send(7).await.unwrap();
+    settle().await;
+    answer().send(()).unwrap();
+    settle().await;
+    assert_eq!(count(), 7);
+
+    // An answer after the shutdown signal still gets to the source.
+    feed.send(8).await.unwrap();
+    settle().await;
+    shutdown_tx.send(true).unwrap();
+    settle().await;
+    answer().send(()).unwrap();
+    runtime.await.unwrap();
+    assert_eq!(at_stop.load(Ordering::SeqCst), 8);
+}

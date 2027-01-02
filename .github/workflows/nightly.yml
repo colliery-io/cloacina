@@ -283,9 +283,9 @@ jobs:
             # Extract line rate from cobertura XML
             LINE_RATE=$(grep -oP 'line-rate="\K[^"]+' target/coverage/cobertura.xml | head -1)
             PERCENT=$(echo "$LINE_RATE * 100" | bc -l 2>/dev/null | head -c 5 || echo "N/A")
-            echo "## Coverage: ${PERCENT}%" >> $GITHUB_STEP_SUMMARY
+            echo "## Coverage: ${PERCENT}%" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "Coverage report not generated" >> $GITHUB_STEP_SUMMARY
+            echo "Coverage report not generated" >> "$GITHUB_STEP_SUMMARY"
           fi
 
   # -----------------------------------------------------------------------
@@ -325,8 +325,8 @@ jobs:
       - name: Install libpq
         run: |
           brew install libpq
-          echo "LIBRARY_PATH=$(brew --prefix libpq)/lib" >> $GITHUB_ENV
-          echo "PKG_CONFIG_PATH=$(brew --prefix libpq)/lib/pkgconfig" >> $GITHUB_ENV
+          echo "LIBRARY_PATH=$(brew --prefix libpq)/lib" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$(brew --prefix libpq)/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
@@ -1069,8 +1069,11 @@ jobs:
           IMAGE: ${{ steps.img.outputs.image }}
         run: |
           set -euo pipefail
+          # One file for each digest: its name is the digest.
+          digests=()
+          for digest in *; do digests+=("${IMAGE}@sha256:${digest}"); done
           docker buildx imagetools create -t "${IMAGE}:nightly" \
-            $(printf -- "${IMAGE}@sha256:%s " *)
+            "${digests[@]}"
           docker buildx imagetools inspect "${IMAGE}:nightly"
 
   # -----------------------------------------------------------------------
@@ -1225,6 +1228,6 @@ jobs:
           fi
           echo "Deleting $(wc -l < to_delete.txt) superseded caches:"
           cat to_delete.txt
-          while read id; do
+          while read -r id; do
             gh api -X DELETE "repos/${REPO}/actions/caches/${id}" || true
           done < to_delete.txt

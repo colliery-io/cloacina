@@ -80,6 +80,7 @@ use crate::agent_registry::{
     select_fleet_agent,
 };
 use crate::fleet_coordinator::FleetCoordinator;
+use crate::package_needs::PackageNeeds;
 use cloacina_service_dal::ServiceDal;
 
 /// How long the server waits for the agent's report past the task's time
@@ -826,16 +827,13 @@ impl FleetExecutor {
             .map_err(|e| format!("the workflow secrets of the tenant were not read: {e}"))
     }
 
-    /// CLOACINA-T-1172: the chosen agent has no one-time key for the task's
-    /// secrets, or the executor cannot read the pool. This takes the placement
-    /// back and puts the task back in the queue with its attempt kept, as a wait
-    /// for capacity does. The start has no stamp yet, so the task is still
+    /// The task has its place on an agent, but the executor cannot make its
+    /// packet now. The agent has no one-time key for the secrets, or the executor
+    /// cannot read the pool (CLOACINA-T-1172) or the build for the agent
+    /// (CLOACINA-T-1793). This takes the placement back and puts the task back in
+    /// the queue with its attempt kept, as a wait for capacity does. The start has no stamp yet, so the task is still
     /// `Ready`.
-    async fn defer_for_secret_keys(
-        &self,
-        event: &TaskReadyEvent,
-        why: &TaskWaitReason,
-    ) -> ExecutionResult {
+    async fn defer_placed(&self, event: &TaskReadyEvent, why: &TaskWaitReason) -> ExecutionResult {
         if why.code == TaskWaitReason::SECRET_KEYS {
             metrics::counter!("cloacina_fleet_secret_key_waits_total").increment(1);
         }
@@ -1246,8 +1244,8 @@ impl FleetExecutor {
     /// holds the result of a dispatch that ended before the report.
     async fn dispatch_under_claim(&self, run: &Dispatch<'_>) -> Result<ExecutionResult, Ended> {
         let pinned = self.resolve_pinned_task(run).await?;
-        let runnable_triples = self.runnable_triples(&pinned).await;
-        let agent = self.place_on_agent(run, &pinned, &runnable_triples).await?;
+        let needs = self.package_needs(run, &pinned).await?;
+        let agent = self.place_on_agent(run, &pinned, &needs).await?;
         // CLOACINA-T-1045: the task has its place on an agent. The next
         // dispatch of the scheduler pass may now look for its own. (A
         // dispatch that ends before this point releases its turn when it
@@ -1255,7 +1253,9 @@ impl FleetExecutor {
         run.event.admission.release();
 
         let (context, dependencies) = self.build_input_context(run, &pinned).await?;
-        let artifact = self.artifact_for_agent(&pinned, &agent.target_triple).await;
+        let artifact = self
+            .artifact_for_agent(run, &pinned, &agent.target_triple)
+            .await?;
         let secrets = self
             .secrets_for_packet(run, &pinned, &agent.agent_id, &context)
             .await?;
@@ -1431,33 +1431,32 @@ impl FleetExecutor {
         })
     }
 
-    /// The agent targets that can run the package. `None`: each target can.
-    ///
-    /// CLOACINA-T-0780: an interpreted package runs on each target. A
-    /// compiled package runs only where a cdylib exists: the primary build
-    /// and the builds for other targets. CLOACINA-T-1048: a Python package
-    /// with vendored native wheels records the platforms of the wheels. It
-    /// runs only on an agent of one of them. A pure Python package records
-    /// none.
-    ///
-    /// The selection uses this list. Thus an agent never gets a package that
-    /// it has no cdylib for, and it does not refuse the packet. An agent of
-    /// another target is not eligible: the task waits for an agent that is.
-    async fn runnable_triples(&self, pinned: &PinnedTask) -> Option<Vec<String>> {
-        if pinned.interpreted() {
-            return pinned.package.python_platforms.clone();
+    /// What an agent must have to run the package. The selection uses it. Thus an
+    /// agent never gets a package that it cannot load, and it does not refuse
+    /// the packet. An agent of another target is not eligible: the task waits
+    /// for an agent that is. After a failed read, the task waits for the next
+    /// try (CLOACINA-T-1793).
+    async fn package_needs(
+        &self,
+        run: &Dispatch<'_>,
+        pinned: &PinnedTask,
+    ) -> Result<PackageNeeds, ExecutionResult> {
+        let package = &pinned.namespace.package_name;
+        match PackageNeeds::read(&self.dal, package, &pinned.package).await {
+            Ok(needs) => Ok(needs),
+            Err(e) => {
+                warn!(
+                    task_id = %run.event.task_execution_id,
+                    error = %e,
+                    "fleet: could not read the platforms of the package; the task waits"
+                );
+                let why = TaskWaitReason::new(
+                    TaskWaitReason::DISPATCH_RETRY,
+                    "the server could not read the platforms of the package; it tries again",
+                );
+                Err(self.defer_for_capacity(run.event, &why).await)
+            }
         }
-        let mut triples = self
-            .dal
-            .workflow_packages()
-            .get_artifact_triples_for_package(
-                &pinned.namespace.package_name,
-                &pinned.package.version,
-            )
-            .await
-            .unwrap_or_default();
-        triples.push(pinned.primary_target.clone());
-        Some(triples)
     }
 
     /// Selects a live agent for the task and writes the placement on the task
@@ -1488,7 +1487,7 @@ impl FleetExecutor {
         &self,
         run: &Dispatch<'_>,
         pinned: &PinnedTask,
-        runnable_triples: &Option<Vec<String>>,
+        needs: &PackageNeeds,
     ) -> Result<PlacedAgent, ExecutionResult> {
         let event = run.event;
         let snapshot = match self.agent_registry.live_agents().await {
@@ -1520,23 +1519,10 @@ impl FleetExecutor {
             .filter(|p| p.task_id != event.task_execution_id)
             .collect();
         let load = fleet_load(&snapshot, &others);
-        // CLOACINA-T-1086: a Rust package goes only to an agent that loads
-        // its plugin interface version.
-        let loading = crate::agent_registry::agents_loading(
-            &snapshot,
-            pinned.package.plugin_interface_version,
-        );
         let demand = pinned.demand();
-        let Some(agent) = select_fleet_agent(
-            &loading,
-            &pinned.task_tenant,
-            runnable_triples,
-            &demand,
-            &load,
-        ) else {
-            return Err(self
-                .wait_for_an_agent(run, pinned, &snapshot, runnable_triples)
-                .await);
+        let Some(agent) = select_fleet_agent(&snapshot, &pinned.task_tenant, needs, &demand, &load)
+        else {
+            return Err(self.wait_for_an_agent(run, pinned, &snapshot, needs).await);
         };
         self.write_placement(event, &agent.agent_id, &demand)
             .await?;
@@ -1562,18 +1548,12 @@ impl FleetExecutor {
         run: &Dispatch<'_>,
         pinned: &PinnedTask,
         snapshot: &[FleetAgent],
-        runnable_triples: &Option<Vec<String>>,
+        needs: &PackageNeeds,
     ) -> ExecutionResult {
         let event = run.event;
-        let package_interface = pinned.package.plugin_interface_version;
         let demand = pinned.demand();
-        let mut reason = crate::agent_registry::wait_reason(
-            snapshot,
-            &pinned.task_tenant,
-            runnable_triples,
-            &demand,
-            package_interface,
-        );
+        let mut reason =
+            crate::agent_registry::wait_reason(snapshot, &pinned.task_tenant, needs, &demand);
         if reason.code == TaskWaitReason::PLUGIN_INTERFACE {
             match interface_miss(&reason.message, &pinned.package) {
                 InterfaceMiss::WaitForAgent => {}
@@ -1787,7 +1767,16 @@ impl FleetExecutor {
     /// guard of the agent accepts it. A compiled package gets the cdylib for
     /// the target of the agent when one exists. Else it gets the primary
     /// build. The selection made sure that the agent can run it.
-    async fn artifact_for_agent(&self, pinned: &PinnedTask, agent_triple: &str) -> ArtifactRef {
+    ///
+    /// After a failed read, the task waits for the next try (CLOACINA-T-1793).
+    /// The primary build can be for a different target. The agent refuses it, and
+    /// the refusal uses a retry attempt.
+    async fn artifact_for_agent(
+        &self,
+        run: &Dispatch<'_>,
+        pinned: &PinnedTask,
+        agent_triple: &str,
+    ) -> Result<ArtifactRef, ExecutionResult> {
         let (digest, build_target_triple) = if pinned.interpreted() {
             (
                 pinned.package.content_hash.clone(),
@@ -1813,17 +1802,30 @@ impl FleetExecutor {
                     );
                     (arch_digest, agent_triple.to_string())
                 }
-                _ => (
+                Ok(None) => (
                     pinned.package.content_hash.clone(),
                     pinned.primary_target.clone(),
                 ),
+                Err(e) => {
+                    let why = TaskWaitReason::new(
+                        TaskWaitReason::DISPATCH_RETRY,
+                        "the server could not read the build of the package for the agent; \
+                         it tries again",
+                    );
+                    warn!(
+                        task_id = %run.event.task_execution_id,
+                        error = %e,
+                        "fleet: could not read the build for the agent; the task waits"
+                    );
+                    return Err(self.defer_placed(run.event, &why).await);
+                }
             }
         };
-        ArtifactRef {
+        Ok(ArtifactRef {
             fetch_url: format!("/v1/agent/artifact/{}", digest),
             digest,
             build_target_triple,
-        }
+        })
     }
 
     /// The secrets of the work packet (CLOACINA-T-0861).
@@ -1903,9 +1905,7 @@ impl FleetExecutor {
                 key_id,
                 workflow_refs,
             }),
-            Err(SecretWrapError::Wait(why)) => {
-                Err(self.defer_for_secret_keys(run.event, &why).await)
-            }
+            Err(SecretWrapError::Wait(why)) => Err(self.defer_placed(run.event, &why).await),
             Err(SecretWrapError::Failed(msg)) => {
                 let message = format!("fleet secret delivery failed: {msg}");
                 Err(self.fail(run, retry_policy, message).await)

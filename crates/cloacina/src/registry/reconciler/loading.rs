@@ -2719,7 +2719,7 @@ impl RegistryReconciler {
         #[cfg(not(feature = "constructors-wasm"))]
         {
             let _ = provider_root;
-            return Err(RegistryError::RegistrationFailed {
+            Err(RegistryError::RegistrationFailed {
                 message: format!(
                     "package {} v{} declares {} trigger(s) from a provider member, but this \
                      host was built without the `constructors-wasm` feature",
@@ -2727,7 +2727,7 @@ impl RegistryReconciler {
                     metadata.version,
                     members.len()
                 ),
-            });
+            })
         }
 
         #[cfg(feature = "constructors-wasm")]
@@ -3379,7 +3379,7 @@ impl RegistryReconciler {
         #[cfg(not(feature = "constructors-wasm"))]
         {
             let _ = provider_root;
-            return Err(RegistryError::RegistrationFailed {
+            Err(RegistryError::RegistrationFailed {
                 message: format!(
                     "package {} v{} declares {} constructor node(s), but this host was built \
                      without the `constructors-wasm` feature — it cannot resolve WASM \
@@ -3388,7 +3388,7 @@ impl RegistryReconciler {
                     metadata.version,
                     declarations.len()
                 ),
-            });
+            })
         }
 
         #[cfg(feature = "constructors-wasm")]

@@ -202,6 +202,24 @@ pub struct BuildQueue {
     pub maintenance_due: bool,
 }
 
+/// The queues of one tick.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BuildQueues {
+    /// Each tenant whose queue the pass read, with its queue.
+    pub read: Vec<(String, BuildQueue)>,
+    /// The tenants whose queue the pass could not read. What they have to
+    /// build is unknown. It is not "nothing" (CLOACINA-T-1791).
+    pub unread: Vec<String>,
+}
+
+impl BuildQueues {
+    /// Each tenant of the tick, also a tenant with no queue.
+    fn tenants(&self) -> impl Iterator<Item = &str> {
+        let read = self.read.iter().map(|(t, _)| t.as_str());
+        read.chain(self.unread.iter().map(String::as_str))
+    }
+}
+
 /// The two caps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuildCaps {
@@ -251,12 +269,9 @@ async fn list_builds(actuator: &dyn FleetActuator, limit: &StepLimit) -> Option<
     }
 }
 
-/// Logs each tenant whose builds wait on a cap, and sets the gauge of the
-/// builds that wait.
+/// Logs each tenant whose builds wait on a cap.
 fn report_waiting(waiting: &[(String, u64, Cap)], caps: &BuildCaps) {
-    let mut total = 0;
     for (tenant, count, cap) in waiting {
-        total += count;
         match cap {
             Cap::Tenant => {
                 info!(tenant = %tenant, waiting = count, "build waits: tenant cap {}", caps.per_tenant)
@@ -266,7 +281,6 @@ fn report_waiting(waiting: &[(String, u64, Cap)], caps: &BuildCaps) {
             }
         }
     }
-    metrics::gauge!("cloacina_builds_waiting").set(total as f64);
 }
 
 /// Plans the starts of one tick. Pure.
@@ -409,10 +423,13 @@ fn record_retry(tenant: &str, id: Uuid, attempt: u32, detail: &str) {
 /// The build rows of each tenant, as the pass reads and writes them.
 #[async_trait]
 pub trait BuildRows: Send + Sync {
-    /// Each tenant, `public` included, with its queue. The list does not have a
-    /// tenant whose queue the pass cannot read. None of its rows change this
-    /// tick.
-    async fn queues(&self) -> Result<Vec<(String, BuildQueue)>, String>;
+    /// Each tenant, `public` included, with its queue. A tenant whose queue
+    /// the pass cannot read is in `unread`: none of its rows change this tick.
+    ///
+    /// # Errors
+    ///
+    /// Returns the text of the error when the read of the tenant list fails.
+    async fn queues(&self) -> Result<BuildQueues, String>;
     /// The ids of the `building` rows of the tenant.
     async fn building(&self, tenant_id: &str) -> Result<Vec<Uuid>, String>;
     /// Claims the oldest `pending` row of the tenant: it goes to `building`.
@@ -420,7 +437,8 @@ pub trait BuildRows: Send + Sync {
     /// (CLOACINA-T-1485). `None`: there is no row to claim.
     async fn claim(&self, tenant_id: &str) -> Result<Option<(Uuid, String, BuildLimits)>, String>;
     /// Returns the `[metadata.build]` of each package of the tenant that a
-    /// maintenance build can rebuild (CLOACINA-T-1485).
+    /// maintenance build can rebuild (CLOACINA-T-1485). After an error, no
+    /// maintenance build of the tenant starts this tick.
     async fn maintenance_limits(&self, tenant_id: &str) -> Result<Vec<BuildLimits>, String>;
     /// Writes `failed` with `reason` on a row that is still `building`.
     /// `Ok(false)`: the row is not `building`, and the function writes nothing.
@@ -495,7 +513,7 @@ impl DalBuildRows {
 
 #[async_trait]
 impl BuildRows for DalBuildRows {
-    async fn queues(&self) -> Result<Vec<(String, BuildQueue)>, String> {
+    async fn queues(&self) -> Result<BuildQueues, String> {
         let admin = cloacina::database::DatabaseAdmin::new(self.admin.clone());
         let mut tenants = self
             .limit
@@ -505,15 +523,17 @@ impl BuildRows for DalBuildRows {
             .map_err(|e| e.to_string())?;
         tenants.insert(0, "public".to_string());
         self.limit.start_pass(&mut tenants, |t| t);
-        let mut out = Vec::with_capacity(tenants.len());
+        let mut out = BuildQueues::default();
         for tenant in tenants {
-            let read = self.queue(&tenant);
-            let queue = self.limit.run_tenant("builds: queue", &tenant, read).await;
-            if let Some(Some(queue)) = queue {
-                out.push((tenant, queue));
-            }
+            // The pass has no time left: the tenant is not read.
             if self.limit.gave_up() {
-                break;
+                out.unread.push(tenant);
+                continue;
+            }
+            let read = self.queue(&tenant);
+            match self.limit.run_tenant("builds: queue", &tenant, read).await {
+                Some(Some(queue)) => out.read.push((tenant, queue)),
+                _ => out.unread.push(tenant),
             }
         }
         Ok(out)
@@ -599,7 +619,8 @@ pub fn describe_metrics() {
         "cloacina_builds_waiting",
         "`pending` rows not started on the last tick because of a cap: 4 \
          builds per tenant, or CLOACINA_TENANT_COMPILER_MAX_BUILDS in all \
-         (CLOACINA-T-1409)."
+         (CLOACINA-T-1409). A tenant whose queue cannot be read keeps its last \
+         number for 5 minutes (CLOACINA-T-1791)."
     );
     metrics::describe_counter!(
         "cloacina_build_jobs_started_total",
@@ -748,14 +769,17 @@ impl BuildPass {
 
     /// The run of a planned build of `tenant`: the maintenance build, or the
     /// next pending package, which the function claims. `None` when no
-    /// package is pending or the claim fails.
+    /// package is pending, or a read or the claim fails. A maintenance build
+    /// with the default limits could get too little memory for its packages.
     async fn next_run(&self, tenant: &str, maintenance: bool) -> Option<BuildRun> {
         if maintenance {
-            let limits = self.rows.maintenance_limits(tenant).await.unwrap_or_else(|e| {
-                warn!(tenant = %tenant, error = %e, "builds: maintenance limits read failed; the defaults");
-                Vec::new()
-            });
-            Some(BuildRun::Maintenance { limits })
+            match self.rows.maintenance_limits(tenant).await {
+                Ok(limits) => Some(BuildRun::Maintenance { limits }),
+                Err(e) => {
+                    warn!(tenant = %tenant, error = %e, "builds: maintenance limits read failed; no maintenance build this tick");
+                    None
+                }
+            }
         } else {
             match self.rows.claim(tenant).await {
                 Ok(Some((id, name, limits))) => Some(BuildRun::Package { id, name, limits }),
@@ -879,8 +903,9 @@ impl BuildPass {
         // An ended build that is still listed keeps its row: the next tick
         // ends it.
         let listed: HashSet<Uuid> = builds.iter().filter_map(|b| b.package_id).collect();
-        self.release_rows_with_no_build(&queues, &listed).await;
-        let queues = self.startable(actuator, queues).await;
+        let BuildQueues { read, unread } = queues;
+        self.release_rows_with_no_build(&read, &listed).await;
+        let queues = self.startable(actuator, read).await;
 
         let mut running: Vec<LiveBuild> = builds.into_iter().filter(|b| b.is_running()).collect();
         let caps = BuildCaps {
@@ -889,7 +914,8 @@ impl BuildPass {
         };
         let plan = plan_builds(&queues, &running, caps);
         report_waiting(&plan.waiting, &caps);
-        self.waits.record_plan(&plan.waiting, &caps);
+        let waiting = self.waits.record_plan(&plan.waiting, &unread, &caps);
+        metrics::gauge!("cloacina_builds_waiting").set(waiting as f64);
 
         let mut started = 0;
         let mut starts = plan.starts;
@@ -1022,13 +1048,13 @@ impl BuildPass {
 
     /// Deletes the long-running compiler of each tenant, as an older server ran
     /// it. A compiler that does not exist is not an error.
-    async fn remove_old_compilers(
-        &self,
-        actuator: &dyn FleetActuator,
-        queues: &[(String, BuildQueue)],
-    ) {
+    ///
+    /// The removal needs no queue, so it includes the tenants with no queue
+    /// read (CLOACINA-T-1791). An old compiler that stays claims the
+    /// rows of its tenant, and the pass gives the same rows to its own builds.
+    async fn remove_old_compilers(&self, actuator: &dyn FleetActuator, queues: &BuildQueues) {
         let mut done = true;
-        for (tenant, _) in queues {
+        for tenant in queues.tenants() {
             let removal = actuator.remove_old_compilers(tenant);
             match self
                 .limit
@@ -1045,7 +1071,7 @@ impl BuildPass {
         }
         if done {
             info!(
-                tenants = queues.len(),
+                tenants = queues.tenants().count(),
                 "builds: the long-running compilers of an older server are removed"
             );
             self.old_compilers_removed.store(true, Ordering::Relaxed);
@@ -1212,12 +1238,16 @@ mod tests {
     #[derive(Default)]
     struct FakeRows {
         queues: Mutex<Vec<(String, BuildQueue)>>,
+        /// The tenants whose reads fail (CLOACINA-T-1791).
+        unreadable: Mutex<HashSet<String>>,
         pending: Mutex<HashMap<String, Vec<(Uuid, String)>>>,
         building: Mutex<HashMap<String, Vec<Uuid>>>,
         failed: Mutex<Vec<(Uuid, String)>>,
         released: Mutex<Vec<Uuid>>,
         claims: Mutex<Vec<Uuid>>,
         maintenance_limits: Mutex<Vec<BuildLimits>>,
+        /// `maintenance_limits` fails while this is true.
+        limits_unreadable: Mutex<bool>,
     }
 
     impl FakeRows {
@@ -1252,8 +1282,17 @@ mod tests {
 
     #[async_trait]
     impl BuildRows for FakeRows {
-        async fn queues(&self) -> Result<Vec<(String, BuildQueue)>, String> {
-            Ok(self.queues.lock().unwrap().clone())
+        async fn queues(&self) -> Result<BuildQueues, String> {
+            let unreadable = self.unreadable.lock().unwrap();
+            let mut out = BuildQueues::default();
+            for (tenant, queue) in self.queues.lock().unwrap().iter().cloned() {
+                if unreadable.contains(&tenant) {
+                    out.unread.push(tenant);
+                } else {
+                    out.read.push((tenant, queue));
+                }
+            }
+            Ok(out)
         }
         async fn building(&self, tenant_id: &str) -> Result<Vec<Uuid>, String> {
             Ok(self
@@ -1290,6 +1329,9 @@ mod tests {
             Ok(true)
         }
         async fn maintenance_limits(&self, _: &str) -> Result<Vec<BuildLimits>, String> {
+            if *self.limits_unreadable.lock().unwrap() {
+                return Err("the database is away".to_string());
+            }
             Ok(self.maintenance_limits.lock().unwrap().clone())
         }
         async fn release(&self, tenant_id: &str, id: Uuid) -> Result<bool, String> {
@@ -1870,12 +1912,73 @@ mod tests {
         assert_eq!(a.old_removed.lock().unwrap().len(), 5);
     }
 
+    /// CLOACINA-T-1791: the pass also removes the old compiler of a tenant whose
+    /// queue it cannot read. While one old compiler stays, each tick tries again.
+    #[tokio::test]
+    async fn the_old_compiler_of_an_unread_tenant_is_removed() {
+        let rows = Arc::new(FakeRows::default());
+        rows.tenant("public", 0, false);
+        rows.tenant("acme", 1, false);
+        rows.unreadable.lock().unwrap().insert("acme".to_string());
+        let a = FakeBuilds::default();
+        *a.old_fails_once.lock().unwrap() = Some("acme".to_string());
+        let p = pass(&rows);
+        p.run(&a).await;
+        assert_eq!(*a.old_removed.lock().unwrap(), ["public"]);
+        p.run(&a).await;
+        assert_eq!(*a.old_removed.lock().unwrap(), ["public", "public", "acme"]);
+        // The pass starts no build for a queue that it did not read.
+        assert_eq!(a.running("acme"), 0);
+        p.run(&a).await;
+        assert_eq!(a.old_removed.lock().unwrap().len(), 3);
+    }
+
+    /// CLOACINA-T-1791: a tenant that waits on a cap still waits when the pass
+    /// cannot read its queue. A different tenant gets its builds.
+    #[tokio::test]
+    async fn an_unread_tenant_keeps_what_it_waits_on() {
+        let rows = Arc::new(FakeRows::default());
+        let ids = rows.tenant("acme", 5, false);
+        let a = FakeBuilds::default();
+        let waits = Arc::new(BuildWaits::default());
+        let p = pass(&rows).with_waits(waits.clone());
+        p.run(&a).await;
+        let wait = waits.of("acme", ids[4]);
+        assert!(wait.is_some());
+
+        rows.unreadable.lock().unwrap().insert("acme".to_string());
+        rows.tenant("beta", 1, false);
+        assert_eq!(p.run(&a).await, 1);
+        assert_eq!(a.running("beta"), 1);
+        assert_eq!(waits.of("acme", ids[4]), wait);
+
+        // It reads again, and nothing waits.
+        rows.unreadable.lock().unwrap().clear();
+        rows.queues.lock().unwrap().clear();
+        p.run(&a).await;
+        assert_eq!(waits.of("acme", ids[4]), None);
+    }
+
+    /// CLOACINA-T-1791: with no limits read, no maintenance build starts. The
+    /// next tick starts it with the limits of the packages.
+    #[tokio::test]
+    async fn a_maintenance_build_waits_for_its_limits() {
+        let rows = Arc::new(FakeRows::default());
+        rows.tenant("acme", 0, true);
+        *rows.limits_unreadable.lock().unwrap() = true;
+        let a = FakeBuilds::default();
+        let p = pass(&rows);
+        assert_eq!(p.run(&a).await, 0);
+        *rows.limits_unreadable.lock().unwrap() = false;
+        assert_eq!(p.run(&a).await, 1);
+    }
+
     #[tokio::test]
     async fn an_actuator_without_builds_reads_no_queue() {
         struct Unreadable;
         #[async_trait]
         impl BuildRows for Unreadable {
-            async fn queues(&self) -> Result<Vec<(String, BuildQueue)>, String> {
+            async fn queues(&self) -> Result<BuildQueues, String> {
                 panic!("no queue read for an actuator without builds")
             }
             async fn building(&self, _: &str) -> Result<Vec<Uuid>, String> {
