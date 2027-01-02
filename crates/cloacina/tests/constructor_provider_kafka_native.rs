@@ -646,3 +646,106 @@ async fn a_full_kafka_source_leaves_its_group_at_shutdown() {
         .expect("the runtime ends after shutdown")
         .expect("the runtime did not panic");
 }
+
+/// Takes events until none comes for 15 s. Gives the field `n` of each.
+async fn take_until_quiet(events: &mut mpsc::Receiver<Vec<u8>>) -> Vec<u64> {
+    let mut taken = Vec::new();
+    while let Ok(Some(event)) = tokio::time::timeout(Duration::from_secs(15), events.recv()).await {
+        let event: serde_json::Value = serde_json::from_slice(&event).expect("event JSON");
+        taken.push(event["n"].as_u64().expect("n field"));
+    }
+    taken
+}
+
+/// CLOACINA-T-1794: a rebalance of the consumer group comes while the host has
+/// events that it did not store. Each of those events is read again after the
+/// rebalance, by the new owner of its partition. No stored event is.
+///
+/// With `CLOACINA_KAFKA_REQUIRED` set, no broker is a failure, not a skip.
+#[tokio::test]
+async fn a_rebalance_gives_each_event_that_is_not_stored_to_the_new_owner() {
+    use cloacina::accumulator::EventSource;
+    use std::collections::BTreeSet;
+
+    let broker = broker();
+    if !broker_reachable(&broker) {
+        assert!(
+            std::env::var_os("CLOACINA_KAFKA_REQUIRED").is_none(),
+            "no Kafka broker at {broker}, and CLOACINA_KAFKA_REQUIRED is set"
+        );
+        eprintln!(
+            "SKIP a_rebalance_gives_each_event_that_is_not_stored_to_the_new_owner: no Kafka \
+             broker at {broker} (bring up the dev stack), test passes vacuously"
+        );
+        return;
+    }
+
+    let work = tempfile::TempDir::new().unwrap();
+    let opts = ProviderPackageOptions {
+        output: Some(work.path().join("kafka-provider.cloacina")),
+        release: false,
+        ..ProviderPackageOptions::new_native(provider_dir())
+    };
+    let result = package_constructor_provider_with(&opts, &this_checkout())
+        .expect("package kafka provider (native)");
+    let providers = tempfile::TempDir::new().unwrap();
+    unpack_provider_archive(&result.archive, providers.path(), &[])
+        .expect("unpack provider archive");
+
+    let run_id = uuid::Uuid::new_v4().simple().to_string();
+    let topic = format!("t1794-{run_id}");
+    let group = format!("t1794-group-{run_id}");
+    let made = std::process::Command::new("docker")
+        .args(["exec", "cloacina-kafka", "/opt/kafka/bin/kafka-topics.sh"])
+        .args(["--bootstrap-server", "localhost:9092", "--create"])
+        .args(["--topic", &topic, "--partitions", "2"])
+        .output()
+        .expect("run kafka-topics via docker exec");
+    assert!(made.status.success(), "the topic has two partitions");
+    let config = KafkaSourceConfig {
+        broker,
+        topic: topic.clone(),
+        group,
+        commit: "after_stored".to_string(),
+    };
+    let load =
+        || load_stream_accumulator_source(providers.path(), PROVIDER, "kafka_source", &config);
+    // One call is one batch, and a batch goes to one partition.
+    for n in 1..=12u64 {
+        produce(&topic, &[serde_json::json!({ "n": n }).to_string()]);
+    }
+
+    let (stop, stopped) = shutdown_signal();
+    let first = load().await.expect("load the first source");
+    let told = first.ack().expect("the source takes the count of the host");
+    let (first_tx, mut first_rx) = mpsc::channel::<Vec<u8>>(64);
+    let first = tokio::spawn(first.run(first_tx, stopped.clone()));
+    let before = take_until_quiet(&mut first_rx).await;
+    assert_eq!(before.len(), 12);
+    // The host stored the first 4 events.
+    told.durable(4);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let second = load().await.expect("load the second source");
+    let (second_tx, mut second_rx) = mpsc::channel::<Vec<u8>>(64);
+    let second = tokio::spawn(second.run(second_tx, stopped));
+    let (kept, moved) = tokio::join!(
+        take_until_quiet(&mut first_rx),
+        take_until_quiet(&mut second_rx)
+    );
+    eprintln!("before {before:?}, again in the first {kept:?}, in the second {moved:?}");
+    assert!(!moved.is_empty(), "the second source got a partition");
+    let again: BTreeSet<u64> = kept.iter().chain(&moved).copied().collect();
+    let not_stored: BTreeSet<u64> = before[4..].iter().copied().collect();
+    assert_eq!(again, not_stored);
+    eprintln!("ok: a rebalance loses no event that is not stored");
+
+    stop.send(true).unwrap();
+    for source in [first, second] {
+        tokio::time::timeout(Duration::from_secs(15), source)
+            .await
+            .expect("the source stops after shutdown")
+            .expect("the source did not panic")
+            .expect("the source ended without an error");
+    }
+}
