@@ -68,8 +68,9 @@ def sync_detailed(
 ) -> Response[ErrorBody | ListResponsePackageNeedingNewBuild]:
     """List packages that need a new publish
 
-     The Rust packages of every tenant that were built for an older plugin interface and that a rebuild
-    cannot move, because they pin the old minor release. The team changes the pin and publishes again.
+     The packages of each tenant that need a new publish. A version that a release before 0.16.0 stored
+    does not run. A Rust package can also have a build for an older plugin interface that a rebuild does
+    not change, because the package pins the old minor release. `reason` gives the cause and the step.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -94,8 +95,9 @@ def sync(
 ) -> ErrorBody | ListResponsePackageNeedingNewBuild | None:
     """List packages that need a new publish
 
-     The Rust packages of every tenant that were built for an older plugin interface and that a rebuild
-    cannot move, because they pin the old minor release. The team changes the pin and publishes again.
+     The packages of each tenant that need a new publish. A version that a release before 0.16.0 stored
+    does not run. A Rust package can also have a build for an older plugin interface that a rebuild does
+    not change, because the package pins the old minor release. `reason` gives the cause and the step.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -116,8 +118,9 @@ async def asyncio_detailed(
 ) -> Response[ErrorBody | ListResponsePackageNeedingNewBuild]:
     """List packages that need a new publish
 
-     The Rust packages of every tenant that were built for an older plugin interface and that a rebuild
-    cannot move, because they pin the old minor release. The team changes the pin and publishes again.
+     The packages of each tenant that need a new publish. A version that a release before 0.16.0 stored
+    does not run. A Rust package can also have a build for an older plugin interface that a rebuild does
+    not change, because the package pins the old minor release. `reason` gives the cause and the step.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -140,8 +143,9 @@ async def asyncio(
 ) -> ErrorBody | ListResponsePackageNeedingNewBuild | None:
     """List packages that need a new publish
 
-     The Rust packages of every tenant that were built for an older plugin interface and that a rebuild
-    cannot move, because they pin the old minor release. The team changes the pin and publishes again.
+     The packages of each tenant that need a new publish. A version that a release before 0.16.0 stored
+    does not run. A Rust package can also have a build for an older plugin interface that a rebuild does
+    not change, because the package pins the old minor release. `reason` gives the cause and the step.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
