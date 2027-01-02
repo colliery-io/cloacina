@@ -366,8 +366,8 @@ impl TaskWaitReason {
     pub const AGENT_REFUSED: &'static str = "agent_refused";
     /// The agent could not fetch the package artifact.
     pub const ARTIFACT_FETCH: &'static str = "artifact_fetch";
-    /// The server could not read the tasks in flight or write the placement;
-    /// it tries again.
+    /// The server could not read the tasks in flight or the builds of the
+    /// package, or write the placement. It tries again.
     pub const DISPATCH_RETRY: &'static str = "dispatch_retry";
     /// The execution of the task binds a secret, and its agent has no
     /// one-time key left. The agent adds keys at its next heartbeat.

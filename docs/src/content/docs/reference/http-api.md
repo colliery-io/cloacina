@@ -590,7 +590,7 @@ the tenant, the pool and the numbers.
 | `no_capacity` | the agents that can run it have no free slot or no room for its requests |
 | `agent_refused` | the agent it was sent to refused it: full or shutting down |
 | `artifact_fetch` | the agent could not fetch the package artifact |
-| `dispatch_retry` | the server could not read the tasks in flight or write the placement |
+| `dispatch_retry` | the server could not read the tasks in flight or the builds of the package, or write the placement |
 | `secret_keys` | its run binds a secret, and its agent has no one-time key left; the agent adds keys at its next heartbeat |
 | `pool_at_max` | its pool is at its `max_agents`, and the autoscaler adds no agent for the work that waits |
 | `tenant_agent_limit` | its tenant is at its agent limit, and the autoscaler adds no agent to the pool `default` |

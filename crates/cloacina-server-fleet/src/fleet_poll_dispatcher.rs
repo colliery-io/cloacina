@@ -326,6 +326,17 @@ impl FleetPollDispatcher {
     ) -> Result<cloacina_fleet_protocol::AgentResultRequest, String> {
         let what = format!("trigger '{}'", target.trigger_name);
         let package_name = target.package_name.as_str().to_string();
+        // CLOACINA-T-1793: with no answer on the builds for each platform, no
+        // agent is the right one. The next interval polls again.
+        let builds_unread = |e: cloacina::registry::error::RegistryError| {
+            missed_reason(
+                "no_build",
+                format!(
+                    "poll of {what} not run: the builds of package '{package_name}' for each \
+                     platform could not be read: {e}"
+                ),
+            )
+        };
         // 1. The active build of the package, in the tenant's schema.
         let active = match self
             .dal
@@ -362,7 +373,7 @@ impl FleetPollDispatcher {
                 .workflow_packages()
                 .get_artifact_triples_for_package(&package_name, &active.version)
                 .await
-                .unwrap_or_default();
+                .map_err(builds_unread)?;
             t.push(primary_target.clone());
             Some(t)
         };
@@ -421,9 +432,10 @@ impl FleetPollDispatcher {
                     &agent.target_triple,
                 )
                 .await
+                .map_err(builds_unread)?
             {
-                Ok(Some(arch_digest)) => (arch_digest, agent.target_triple.clone()),
-                _ => (active.content_hash.clone(), primary_target),
+                Some(arch_digest) => (arch_digest, agent.target_triple.clone()),
+                None => (active.content_hash.clone(), primary_target),
             }
         };
 

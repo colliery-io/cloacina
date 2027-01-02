@@ -259,7 +259,9 @@ impl PackageBuilds for StoredBuilds {
         let (dal, active) = self.active(tenant, package).await?;
         let primary_target = active.primary_build_target();
         let language = active.language.to_ascii_lowercase();
-        // The agent's own build of a Rust package, when there is one.
+        // The agent's own build of a Rust package, when there is one. After a
+        // failed read, the reactor is not placed until the next tick
+        // (CLOACINA-T-1793).
         let (digest, target) = if language == "python" {
             (active.content_hash.clone(), primary_target)
         } else {
@@ -267,9 +269,10 @@ impl PackageBuilds for StoredBuilds {
                 .workflow_packages()
                 .get_artifact_digest_for_target(package, &active.version, agent_triple)
                 .await
+                .map_err(|e| format!("the build of package '{package}' for {agent_triple}: {e}"))?
             {
-                Ok(Some(digest)) => (digest, agent_triple.to_string()),
-                _ => (active.content_hash.clone(), primary_target),
+                Some(digest) => (digest, agent_triple.to_string()),
+                None => (active.content_hash.clone(), primary_target),
             }
         };
         Ok((
