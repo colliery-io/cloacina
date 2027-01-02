@@ -746,7 +746,7 @@ mod tests {
         std::fs::write(
             checkout.path().join("Cargo.toml"),
             "[workspace.package]\nversion = \"0.16.0\"\n\
-             [workspace.dependencies]\nfidius-core = { version = \"=0.7.0\" }\n",
+             [workspace.dependencies]\nfidius-core = { version = \"=0.7.1\" }\n",
         )
         .unwrap();
         let provider = tempfile::TempDir::new().unwrap();
@@ -768,10 +768,10 @@ mod tests {
         let deps = &doc["dependencies"];
         assert_eq!(deps["cloacina-macros"].as_str(), Some("=0.16.0"));
         assert_eq!(deps["serde"].as_str(), Some("1"));
-        assert_eq!(deps["fidius-core"]["version"].as_str(), Some("=0.7.0"));
+        assert_eq!(deps["fidius-core"]["version"].as_str(), Some("=0.7.1"));
         assert!(deps["fidius-core"]["features"].is_array());
         let wasm = &doc["target"]["cfg(target_arch = \"wasm32\")"]["dependencies"];
-        assert_eq!(wasm["fidius-guest"].as_str(), Some("=0.7.0"));
+        assert_eq!(wasm["fidius-guest"].as_str(), Some("=0.7.1"));
     }
 
     /// CLOACINA-T-1054: a confined child sees none of the parent's variables
