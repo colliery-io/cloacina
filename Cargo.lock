@@ -2301,8 +2301,9 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "fidius"
-version = "0.7.0"
-source = "git+https://github.com/colliery-io/fidius?rev=997c69beb83fa71d7ca0158a9ac40dd7bea90bd6#997c69beb83fa71d7ca0158a9ac40dd7bea90bd6"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "328a64fa3658ad66850d0e404f7b0044443f68bfa99b3a3e332f26afd77c34f4"
 dependencies = [
  "fidius-core",
  "fidius-host",
@@ -2311,8 +2312,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-catalog"
-version = "0.7.0"
-source = "git+https://github.com/colliery-io/fidius?rev=997c69beb83fa71d7ca0158a9ac40dd7bea90bd6#997c69beb83fa71d7ca0158a9ac40dd7bea90bd6"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c29ddd05267e86095599e1b951c76beb7a2accdd8414fda38ce8fefe98eb7e1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2330,8 +2332,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-core"
-version = "0.7.0"
-source = "git+https://github.com/colliery-io/fidius?rev=997c69beb83fa71d7ca0158a9ac40dd7bea90bd6#997c69beb83fa71d7ca0158a9ac40dd7bea90bd6"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c8d8b63051bf79c144f5af480327dcd57ee2b1a636b7df89f090d6c8835afa1"
 dependencies = [
  "bincode",
  "bzip2",
@@ -2350,8 +2353,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-guest"
-version = "0.7.0"
-source = "git+https://github.com/colliery-io/fidius?rev=997c69beb83fa71d7ca0158a9ac40dd7bea90bd6#997c69beb83fa71d7ca0158a9ac40dd7bea90bd6"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c43513fbe957aacd19f675628ef20e6b20cd4aa508308e17bd12882398866a30"
 dependencies = [
  "bincode",
  "serde",
@@ -2362,8 +2366,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-host"
-version = "0.7.0"
-source = "git+https://github.com/colliery-io/fidius?rev=997c69beb83fa71d7ca0158a9ac40dd7bea90bd6#997c69beb83fa71d7ca0158a9ac40dd7bea90bd6"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d126ae10dd1fa35123b6af2f54144a62bc3545e85b5c547ea5457c8f024d955"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2392,8 +2397,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-macro"
-version = "0.7.0"
-source = "git+https://github.com/colliery-io/fidius?rev=997c69beb83fa71d7ca0158a9ac40dd7bea90bd6#997c69beb83fa71d7ca0158a9ac40dd7bea90bd6"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59750befc8537f01fcb9ba057fe62d75e094bb5b4155c4f2c68fcb09495a142b"
 dependencies = [
  "fidius-core",
  "fidius-wit",
@@ -2404,8 +2410,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-wit"
-version = "0.7.0"
-source = "git+https://github.com/colliery-io/fidius?rev=997c69beb83fa71d7ca0158a9ac40dd7bea90bd6#997c69beb83fa71d7ca0158a9ac40dd7bea90bd6"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b0e08237f3934750e80ce6ec365a7ed7ff9b45ac8e525c024ab4b8702df6816"
 dependencies = [
  "proc-macro2",
  "quote",

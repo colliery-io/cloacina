@@ -6,7 +6,8 @@
   - The signature covers each file of the package. It does not change when
     you pack the same files again.
   - The server refuses an upload with a `signature` field
-    (`400 signature_field_removed`). A `cloacinactl` before 0.16.0 sends one.
+    (`400 signature_field_removed`): `PackageUploadForm.signature` is gone from
+    the API. A `cloacinactl` before 0.16.0 sends it.
   - `cloacinactl package upload --signature` is gone. So are
     `upload_workflow_signed` and `upload_workflow_with` of the Rust client, and
     the `signature` argument of the Python and TypeScript clients. The upload

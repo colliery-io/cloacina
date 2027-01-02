@@ -29,7 +29,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .provider_guide import crates_from_registry, fidius_patch, files_of, with_local_crates
+from .provider_guide import crates_from_registry, files_of, with_local_crates
 
 PAGES_DIR = Path("docs/src/content/docs/tutorials/embed")
 OUT_DIR = Path("target/tutorial-pages")
@@ -187,8 +187,7 @@ def write_crate(project_root, name, source):
     )
     (crate / "Cargo.toml").write_text(
         f'[package]\nname = "page-{name}"\nversion = "0.0.0"\nedition = "2024"\n'
-        f"publish = false\n\n[workspace]\n\n[dependencies]\n{local}{OTHER_DEPENDENCIES}"
-        f"\n[patch.crates-io]\n{fidius_patch(root)}",
+        f"publish = false\n\n[workspace]\n\n[dependencies]\n{local}{OTHER_DEPENDENCIES}",
         encoding="utf-8",
     )
     (crate / "src" / "main.rs").write_text(source, encoding="utf-8")

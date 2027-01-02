@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! Tests of the keys: the trusted keys that sign packages, and the builder
-//! keys of a tenant. The tests of the signature of a package are at the upload
-//! (`registry/workflow_registry/upload/tests.rs`) and in `cloacina-server`
-//! (`tests/package_signing.rs`).
+//! Tests of the keys that sign packages: the trust between owners, and the
+//! builder keys of a tenant. The tests of the signature of a package are at the
+//! upload (`registry/workflow_registry/upload/tests.rs`) and in
+//! `cloacina-server` (`tests/package_signing.rs`).
 
 mod builder_keys;
 mod trust_chain;
