@@ -16,12 +16,14 @@
 
 //! The state of a reactor over a restart of its process, on each backend: the
 //! batches of a batch accumulator (CLOACINA-T-1792), and the events of a
-//! stream source (CLOACINA-T-1794).
+//! stream source (CLOACINA-T-1794), and a graph that binds late
+//! (CLOACINA-T-1796).
 
 use cloacina::dal::unified::DAL;
 use cloacina::database::Database;
 
 mod batches;
+mod late_graph;
 mod stream_kill;
 
 /// The database of a test.

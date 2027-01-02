@@ -299,6 +299,12 @@ crash during a firing can mean that the restarted reactor fires again from the s
 cache, so a node that writes to an outside system must be idempotent. A firing that
 ended with an error is over: a restart does not fire it again.
 
+A reactor and its graphs can come from different packages, which load one after
+the other. A reactor that starts during a load of packages fires when the load
+ends, so each graph that loaded gets the saved events. A graph that does not load
+does not stop the reactor. The steps for a program that loads the graphs itself are
+in [Crash recovery](../../../how-to/computation-graphs/sequential-strategy/#crash-recovery).
+
 ## See also
 
 - [Accumulator design](../accumulator-design/) · [Trigger-less graphs](../trigger-less-graphs/) · [Subscription fan-out](../subscription-fan-out/)

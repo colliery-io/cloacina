@@ -34,6 +34,7 @@ use tokio::sync::{RwLock, mpsc, watch};
 
 use crate::computation_graph::types::{GraphResult, InputCache, SourceName};
 use crate::reactor::firing_payload::SourceFactories;
+use crate::reactor::start_hold::StartHold;
 
 /// The queue of the `sequential` strategy: a shared buffer of boundaries that
 /// the executor drains in the order they came in. Each entry is
@@ -677,6 +678,8 @@ pub struct ReactorRuntime {
     /// The most bytes of values in the queue of a `sequential` reactor
     /// (CLOACINA-T-1327). 0 means no cap.
     queue_max_bytes: u64,
+    /// What the reactor waits for before its first fire (CLOACINA-T-1796).
+    start_hold: StartHold,
 }
 
 impl ReactorRuntime {
@@ -713,7 +716,15 @@ impl ReactorRuntime {
             barriers: Arc::new(std::sync::Mutex::new(VecDeque::new())),
             evaluator: None,
             queue_max_bytes: 0,
+            start_hold: StartHold::default(),
         }
+    }
+
+    /// Sets what the reactor waits for before its first fire
+    /// (CLOACINA-T-1796).
+    pub(crate) fn with_start_hold(mut self, hold: StartHold) -> Self {
+        self.start_hold = hold;
+        self
     }
 
     /// Caps the queue of a `sequential` reactor at `max_bytes` of values
@@ -872,6 +883,9 @@ impl ReactorRuntime {
     ///   the `sequential` queue, at each persist barrier and at shutdown. A
     ///   state write during a fire stores the boundaries of the fire as not
     ///   run.
+    /// - The executor fires nothing before the packages of its graphs had time
+    ///   to load (CLOACINA-T-1796). The receiver task takes and stores events
+    ///   in that time. See [`start_hold`](crate::reactor::start_hold).
     /// - At start, a restored queue drains, and restored dirty flags fire the
     ///   graph when they meet the criteria. No new boundary is necessary.
     /// - At shutdown, the receiver task takes each boundary in the channel
@@ -941,18 +955,22 @@ impl ReactorRuntime {
         // CLOACINA-T-1320: a `latest` reactor whose store asks for it fires
         // once with what it restored. The dirty flags are cleared before a
         // firing, so a firing that was cut off left no mark to fire from.
-        if restored.values
+        let stored_work = if restored.values
             && matches!(self.input_strategy, InputStrategy::Latest)
             && self.store.as_ref().is_some_and(|s| s.fire_after_restore())
         {
             let _ = strategy_tx.try_send(StrategySignal::RestoredFire);
+            true
         } else if !seq_queue.read().await.is_empty()
             || (matches!(self.input_strategy, InputStrategy::Latest)
                 && dirty.read().await.any_set())
         {
             // CLOACINA-T-1792: what the earlier reactor took and did not run.
             let _ = strategy_tx.try_send(StrategySignal::BoundaryReceived);
-        }
+            true
+        } else {
+            false
+        };
 
         let writer = StateWriter {
             store: self.store.clone(),
@@ -995,7 +1013,8 @@ impl ReactorRuntime {
             strategy_label,
             writer,
         };
-        executor.run(strategy_rx, self.shutdown.clone()).await;
+        let hold = self.start_hold.wait(&self.graph_name, stored_work);
+        executor.run(strategy_rx, self.shutdown.clone(), hold).await;
 
         // CLOACINA-T-1792: the receiver takes what is in the channel before the
         // last write, so the next start has it.
@@ -1493,6 +1512,34 @@ struct FireExecutor {
     writer: StateWriter,
 }
 
+/// Takes the signals that come in before `hold` ends, in order. The receiver
+/// task waits for room in the channel, so the signals cannot stay there. Many
+/// boundaries in a row give one signal: one drain or one evaluation covers
+/// them.
+///
+/// Gives `None` when the shutdown signal comes first.
+async fn signals_of_hold(
+    strategy_rx: &mut mpsc::Receiver<StrategySignal>,
+    shutdown: &mut watch::Receiver<bool>,
+    hold: impl Future<Output = ()>,
+) -> Option<Vec<StrategySignal>> {
+    let mut held: Vec<StrategySignal> = Vec::new();
+    tokio::pin!(hold);
+    loop {
+        tokio::select! {
+            Some(signal) = strategy_rx.recv() => {
+                let covered = matches!(signal, StrategySignal::BoundaryReceived)
+                    && matches!(held.last(), Some(StrategySignal::BoundaryReceived));
+                if !covered {
+                    held.push(signal);
+                }
+            }
+            () = &mut hold => return Some(held),
+            _ = shutdown.changed() => return None,
+        }
+    }
+}
+
 /// The data of one fire that the executor records after the graph returns:
 /// the inputs and the start time.
 struct FireStart {
@@ -1501,28 +1548,40 @@ struct FireStart {
 }
 
 impl FireExecutor {
-    /// Takes signals until shutdown.
+    /// Takes signals until shutdown. It acts on the first one when `hold`
+    /// ends.
     async fn run(
         self,
         mut strategy_rx: mpsc::Receiver<StrategySignal>,
         mut shutdown: watch::Receiver<bool>,
+        hold: impl Future<Output = ()>,
     ) {
+        let Some(held) = signals_of_hold(&mut strategy_rx, &mut shutdown, hold).await else {
+            tracing::debug!("reactor executor shut down before its first fire");
+            return;
+        };
+        for signal in held {
+            self.act(signal).await;
+        }
         loop {
             tokio::select! {
-                Some(signal) = strategy_rx.recv() => {
-                    // CLOACINA-T-0776: only a manual command sends
-                    // `ForceFire`, so its fire is a manual one.
-                    let is_manual = matches!(signal, StrategySignal::ForceFire);
-                    match self.input_strategy {
-                        InputStrategy::Latest => self.fire_latest(signal, is_manual).await,
-                        InputStrategy::Sequential => self.drain_sequential(is_manual).await,
-                    }
-                }
+                Some(signal) = strategy_rx.recv() => self.act(signal).await,
                 _ = shutdown.changed() => {
                     tracing::debug!("reactor executor shutting down");
                     break;
                 }
             }
+        }
+    }
+
+    /// Acts on one signal, as the input strategy says.
+    async fn act(&self, signal: StrategySignal) {
+        // CLOACINA-T-0776: only a manual command sends `ForceFire`, so its
+        // fire is a manual one.
+        let is_manual = matches!(signal, StrategySignal::ForceFire);
+        match self.input_strategy {
+            InputStrategy::Latest => self.fire_latest(signal, is_manual).await,
+            InputStrategy::Sequential => self.drain_sequential(is_manual).await,
         }
     }
 
