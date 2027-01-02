@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import subprocess
 from pathlib import Path
+
+
+def server_key_env() -> dict:
+    """The environment of a server with a new server key. A server with
+    `--require-signatures` does not start without one (CLOACINA-T-1781)."""
+    key = base64.b64encode(os.urandom(32)).decode()
+    return {**os.environ, "CLOACINA_SECRET_KEK": key}
 
 
 def make_key(home: Path, name: str) -> tuple[Path, Path]:

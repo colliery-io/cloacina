@@ -22,22 +22,27 @@ use anyhow::Result;
 use crate::ServerRunConfig;
 
 /// Checks the settings that stop the start before it does work. They are
-/// the database URL, the CORS settings, the route coverage of the
-/// authorization table, and the OIDC map. It gives the CORS layer, or `None`
+/// the database URL, the CORS settings, the server key with required
+/// signatures, the route coverage of the authorization table, and the OIDC
+/// map. It gives the CORS layer, or `None`
 /// when CORS is off.
 ///
 /// # Errors
 ///
 /// It gives an error when the database URL is not a PostgreSQL URL, or when
-/// a CORS value does not parse. It gives an error when a route has no row in
-/// the authorization table, or when a rule of `CLOACINA_OIDC_MAP` is not
-/// valid.
+/// a CORS value does not parse. It gives an error when the server requires
+/// signatures and has no valid `CLOACINA_SECRET_KEK`. It gives an error when a
+/// route has no row in the authorization table, or when a rule of
+/// `CLOACINA_OIDC_MAP` is not valid.
 pub(crate) fn check(config: &ServerRunConfig) -> Result<Option<tower_http::cors::CorsLayer>> {
     check_database_url(&config.database_url)?;
     // Validate CORS config before any heavy startup work.
     let cors_layer = config.cors.layer()?;
     // CLOACINA-A-0018: `--require-signatures` with no `--verification-org-id`
     // is a valid posture. Each tenant then trusts only its own keys.
+    if config.require_signatures {
+        check_server_key()?;
+    }
     // CLOACINA-T-1055: every route has a row in the authorization table, or
     // the server does not start. Checked before any heavy start-up work.
     crate::check_route_coverage(&crate::routes::authz::build_authz_table())
@@ -70,6 +75,24 @@ fn check_database_url(url: &str) -> Result<()> {
          postgres:// or postgresql://. The server does not run on SQLite or any other \
          database. Check --database-url (DATABASE_URL)"
     )
+}
+
+/// Refuses required signatures without a server key (CLOACINA-T-1781). The
+/// server then has no builder key for a tenant, so no build has a signature.
+///
+/// # Errors
+///
+/// It gives an error when `CLOACINA_SECRET_KEK` has no valid value.
+fn check_server_key() -> Result<()> {
+    match cloacina::security::SecretStoreResolver::kek_from_env() {
+        Ok(_) => Ok(()),
+        Err(e) => anyhow::bail!(
+            "--require-signatures (CLOACINA_REQUIRE_SIGNATURES) needs the server key in \
+             CLOACINA_SECRET_KEK: {e}. The server keeps the keys that sign the builds with it. \
+             Make a key with `openssl rand -base64 32`, keep a copy, and give the same value to \
+             each replica of the server. Or start the server without --require-signatures"
+        ),
+    }
 }
 
 /// Sets the process-wide state of the server: the Python runtime of the

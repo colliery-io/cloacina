@@ -44,7 +44,12 @@ def wait_server(bind: str, proc: subprocess.Popen, timeout_s: float = 30.0) -> N
 
 
 def start_compiler(
-    home: Path, database_url: str, bind: str, *extra: str, log: str = "compiler.log"
+    home: Path,
+    database_url: str,
+    bind: str,
+    *extra: str,
+    env: dict | None = None,
+    log: str = "compiler.log",
 ) -> subprocess.Popen:
     """Start a compiler that writes to `<home>/<log>`. Use `wait_compiler` next.
 
@@ -71,6 +76,7 @@ def start_compiler(
             *extra,
         ],
         home / log,
+        env,
     )
 
 

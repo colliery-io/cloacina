@@ -126,7 +126,7 @@ pub(crate) async fn run_build_with_heartbeat(
             // persisted metadata alongside the compiled artifact.
             // CLOACINA-T-0760: also carry source-parsed declared params (the
             // Python parity path — Rust gets them from the FFI instead).
-            registry
+            let stored = registry
                 .mark_build_success_described(
                     package_id,
                     artifact,
@@ -135,9 +135,20 @@ pub(crate) async fn run_build_with_heartbeat(
                     declared_params,
                     declared_surfaces,
                 )
-                .await?;
-            info!(%package_id, "build succeeded");
-            Ok(())
+                .await;
+            match stored {
+                Ok(()) => {
+                    info!(%package_id, "build succeeded");
+                    Ok(())
+                }
+                // CLOACINA-T-1781: a revoke during the build. A new try ends
+                // the same way.
+                Err(cloacina::registry::RegistryError::AuthorRefused { reason, .. }) => {
+                    warn!(%package_id, %reason, "the build is not stored");
+                    registry.mark_build_failed(package_id, &reason).await
+                }
+                Err(e) => Err(e),
+            }
         }
         crate::build::BuildOutcome::Failed(err) => {
             metrics::counter!(
@@ -399,8 +410,10 @@ async fn check_interface(
     package: &cloacina::registry::workflow_registry::InterfaceCheck,
     config: &CompilerConfig,
 ) -> Result<(), cloacina::registry::RegistryError> {
+    use cloacina::registry::RegistryError;
     use cloacina::registry::plugin_interface::{
-        built_for_of_error, is_stale_artifact_error, needs_new_build_reason, stale_rebuild_reason,
+        built_for_of_error, is_stale_artifact_error, needs_new_build_reason,
+        refused_rebuild_reason, stale_rebuild_reason,
     };
 
     let mark = |built_for: Option<u32>, reason: String| async move {
@@ -423,12 +436,24 @@ async fn check_interface(
         .get_compiled_data_by_id(package.id)
         .await?
         .unwrap_or_default();
-    if library.is_empty() {
-        // A Python package: no plugin interface of its own.
-        if !registry.has_native_provider(package.id).await? {
-            registry.record_interface_checked(package.id).await?;
-            return Ok(());
+    // A Python package: no plugin interface of its own.
+    if library.is_empty() && !registry.has_native_provider(package.id).await? {
+        registry.record_interface_checked(package.id).await?;
+        return Ok(());
+    }
+    // CLOACINA-T-1781: the describe child opens the library. That runs code of
+    // the author.
+    match registry.check_package_author(package.id).await {
+        Ok(()) => {}
+        Err(
+            e @ (RegistryError::AuthorRefused { .. } | RegistryError::VersionBeforeCatalog { .. }),
+        ) => {
+            let old = package.plugin_interface_version;
+            return mark(old, refused_rebuild_reason(old, &e.to_string())).await;
         }
+        Err(e) => return Err(e),
+    }
+    if library.is_empty() {
         match crate::build::describe_existing(registry, package.id, config).await {
             Ok(_) => {
                 registry.record_interface_current(package.id).await?;
@@ -518,7 +543,13 @@ async fn check_interface(
                     declared_params,
                     declared_surfaces,
                 )
-                .await?;
+                .await;
+            let written = match written {
+                Err(e @ RegistryError::AuthorRefused { .. }) => {
+                    return mark(old, refused_rebuild_reason(old, &e.to_string())).await;
+                }
+                written => written?,
+            };
             if written {
                 info!(
                     package_id = %package.id,
@@ -751,15 +782,32 @@ pub(crate) async fn run(
     }
 }
 
+/// Store a per-target build. The signature says that the library has the plugin
+/// interface of this compiler, so the describe child opens it first
+/// (CLOACINA-T-1781).
+async fn store_target_build(
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
+    package_id: uuid::Uuid,
+    target: &str,
+    library: Vec<u8>,
+    config: &CompilerConfig,
+) -> Result<bool, String> {
+    crate::build::open_stored_library(&library, config).await?;
+    registry
+        .store_target_build(package_id, target, library)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// CLOACINA-T-0780: the loop of a per-target compiler. It does not claim
 /// pending rows. It scans and fills `package_artifacts` for
 /// `config.build_target`. It finds the successful packages of this schema
 /// that have no artifact for this architecture.
 ///
-/// It builds each one from the kept source and stores it under
-/// `sha256(cdylib)`. The build is NATIVE, so run the container on that
-/// architecture (for example docker `platform: linux/amd64`). The loop only
-/// adds rows, and a second run gives the same result. It never changes the
+/// It builds each one from the kept source, signs it and stores it. The build
+/// is NATIVE, so run the container on that architecture (for example docker
+/// `platform: linux/amd64`). The loop only adds rows, and a second run gives the
+/// same result. It never changes the
 /// primary build in `workflow_packages`. So a primary compiler and this loop
 /// can run side by side with no race.
 // Cognitive complexity 94 (limit 25), 17 with no tracing macro calls. Clippy
@@ -771,8 +819,6 @@ pub(crate) async fn run_per_target(
     config: CompilerConfig,
     shutdown: CancellationToken,
 ) -> Result<()> {
-    use sha2::{Digest, Sha256};
-
     let target = config
         .build_target
         .clone()
@@ -853,19 +899,23 @@ pub(crate) async fn run_per_target(
                                     "per-target: no cdylib (arch-independent package) — skipping"
                                 );
                             } else {
-                                let mut hasher = Sha256::new();
-                                hasher.update(&artifact);
-                                let digest = hex::encode(hasher.finalize());
-                                match dal
-                                    .workflow_packages()
-                                    .upsert_artifact(&name, &version, None, &target, &digest, artifact)
-                                    .await
+                                match store_target_build(
+                                    &registry, package_id.0, &target, artifact, &config,
+                                )
+                                .await
                                 {
-                                    Ok(()) => info!(
-                                        %name, %version, %target, %digest,
+                                    Ok(true) => info!(
+                                        %name, %version, %target,
                                         "per-target: stored artifact"
                                     ),
-                                    Err(e) => warn!(%e, %name, "per-target: upsert_artifact failed"),
+                                    Ok(false) => info!(
+                                        %name, %version, %target,
+                                        "per-target: the version is no longer in service"
+                                    ),
+                                    Err(err) => {
+                                        warn!(%name, %err, "per-target: the build is not stored");
+                                        failed.insert((name, version));
+                                    }
                                 }
                             }
                         }

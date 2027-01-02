@@ -728,9 +728,7 @@ impl DockerActuator {
             ..DockerConfig::from_env()
         };
         let ops = Arc::new(BollardOps::new(docker, deployment.to_string()));
-        let credentials = Arc::new(super::compiler::AdminBuildCredentials::new(
-            database.clone(),
-        ));
+        let admin = database.clone();
         let actuator = Self {
             ops: ops.clone(),
             // No expiry on Docker keys (CLOACINA-T-1083): one key per
@@ -744,7 +742,13 @@ impl DockerActuator {
             warned_unowned: Default::default(),
         };
         Ok(match compilers {
-            Some(settings) => actuator.with_compilers(ops, settings, credentials, deployment),
+            Some(settings) => {
+                let credentials = Arc::new(super::compiler::AdminBuildCredentials::new(
+                    admin,
+                    settings.security.clone(),
+                ));
+                actuator.with_compilers(ops, settings, credentials, deployment)
+            }
             None => actuator,
         })
     }

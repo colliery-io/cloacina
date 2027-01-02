@@ -26,11 +26,15 @@
 //! - [`AuthorTrust`], which keys count for a package;
 //! - [`VerificationError`], one error for each type of failure.
 
+use std::sync::Arc;
+
 use ed25519_dalek::{Signature, VerifyingKey};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::audit;
 use super::{DbKeyManager, KeyError, KeyManager, TrustedKeyInfo};
+use crate::crypto::compute_key_fingerprint;
 use crate::dal::DAL;
 use crate::database::Database;
 use crate::database::universal_types::UniversalUuid;
@@ -132,34 +136,177 @@ pub struct Author {
 }
 
 /// Which author keys count for a package, and if it needs a signature.
-///
-/// Each check reads the keys again. So a revoke counts at once.
 #[derive(Clone)]
 pub struct AuthorTrust {
-    /// The owners whose trusted keys count, in order: the tenant, then the
-    /// verification org of the server, if there is one.
-    pub org_ids: Vec<UniversalUuid>,
-    /// The database that has the trusted keys.
-    pub database: Database,
+    keys: AuthorKeys,
     /// If the check refuses a package with no signature. It always checks a
     /// signature that is there.
     pub required: bool,
 }
 
+impl std::fmt::Debug for AuthorTrust {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthorTrust")
+            .field("org_ids", &self.org_ids())
+            .field("required", &self.required)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where [`AuthorTrust`] gets the keys.
+#[derive(Clone)]
+enum AuthorKeys {
+    /// Each check reads the keys again. So a revoke counts at once.
+    Database {
+        /// The owners whose trusted keys count, in order: the tenant, then the
+        /// verification org of the server, if there is one.
+        org_ids: Vec<UniversalUuid>,
+        database: Database,
+    },
+    /// The keys at the start of a build, from the server.
+    Given(Arc<GivenKeys>),
+}
+
+/// The value of [`AUTHOR_TRUST_ENV`]. It holds public keys only.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GivenKeys {
+    required: bool,
+    org_ids: Vec<UniversalUuid>,
+    live: Vec<AuthorKey>,
+    revoked: Vec<AuthorKey>,
+}
+
+/// A public key of an author, and the owner that trusts it or trusted it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AuthorKey {
+    /// The 32 bytes of the key, as hex.
+    public_key: String,
+    org_id: UniversalUuid,
+    #[serde(skip)]
+    name: Option<String>,
+}
+
+impl AuthorKey {
+    fn new(key: TrustedKeyInfo, org_id: UniversalUuid) -> Self {
+        Self {
+            public_key: hex::encode(key.public_key),
+            org_id,
+            name: key.key_name,
+        }
+    }
+
+    /// `None` for a stored key that is not a point of the curve: it signs nothing.
+    fn verifying_key(&self) -> Option<VerifyingKey> {
+        let bytes = hex::decode(&self.public_key).ok()?;
+        VerifyingKey::try_from(bytes.as_slice()).ok()
+    }
+
+    fn signed(&self, digest: &[u8; 32], signature: &Signature) -> bool {
+        // The same check as the catalog of fidius.
+        self.verifying_key()
+            .is_some_and(|key| key.verify_strict(digest, signature).is_ok())
+    }
+
+    fn fingerprint(&self) -> String {
+        compute_key_fingerprint(&hex::decode(&self.public_key).unwrap_or_default())
+    }
+}
+
+/// The environment variable with the author keys for a build that the server
+/// starts. The build connects with the role of its tenant, which cannot read
+/// the table of the trusted keys.
+pub const AUTHOR_TRUST_ENV: &str = "CLOACINA_AUTHOR_TRUST";
+
 impl AuthorTrust {
-    fn key_manager(&self) -> DbKeyManager {
-        DbKeyManager::new(DAL::new(self.database.clone()))
+    /// The trusted keys of `org_ids` in `database`. The first owner that trusts
+    /// a key decides: give the tenant first.
+    pub fn of_database(org_ids: Vec<UniversalUuid>, database: Database, required: bool) -> Self {
+        Self {
+            keys: AuthorKeys::Database { org_ids, database },
+            required,
+        }
+    }
+
+    /// Who can sign a package of a tenant: a trusted key of the tenant, or of
+    /// the verification org of the server (CLOACINA-A-0018). `database` has the
+    /// trusted keys.
+    pub fn of_tenant(tenant: &str, database: Database, config: &SecurityConfig) -> Self {
+        let org_ids = super::author_org_ids(tenant, config.verification_org_id);
+        Self::of_database(org_ids, database, config.require_signatures)
+    }
+
+    /// The keys from the value of [`AUTHOR_TRUST_ENV`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `text` is not such a value.
+    pub fn from_text(text: &str) -> Result<Self, serde_json::Error> {
+        let given: GivenKeys = serde_json::from_str(text)?;
+        Ok(Self {
+            required: given.required,
+            keys: AuthorKeys::Given(Arc::new(given)),
+        })
+    }
+
+    /// The value of [`AUTHOR_TRUST_ENV`], with the keys of this moment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VerificationError::Keys`] when the read of the keys fails.
+    pub async fn to_text(&self) -> Result<String, VerificationError> {
+        let live = self.live_keys().await?;
+        let mut revoked = self.keys_ever_trusted().await?;
+        revoked.retain(|old| !live.iter().any(|key| key.public_key == old.public_key));
+        let given = GivenKeys {
+            required: self.required,
+            org_ids: self.org_ids().to_vec(),
+            live,
+            revoked,
+        };
+        Ok(serde_json::to_string(&given).map_err(|e| KeyError::Database(e.to_string()))?)
+    }
+
+    fn org_ids(&self) -> &[UniversalUuid] {
+        match &self.keys {
+            AuthorKeys::Database { org_ids, .. } => org_ids,
+            AuthorKeys::Given(given) => &given.org_ids,
+        }
     }
 
     /// Each key that counts now, with its owner.
-    async fn live_keys(&self) -> Result<Vec<(TrustedKeyInfo, UniversalUuid)>, KeyError> {
-        let key_manager = self.key_manager();
-        let mut keys = Vec::new();
-        for org in &self.org_ids {
-            let trusted = key_manager.list_trusted_keys(*org).await?;
-            keys.extend(trusted.into_iter().map(|key| (key, *org)));
+    async fn live_keys(&self) -> Result<Vec<AuthorKey>, KeyError> {
+        match &self.keys {
+            AuthorKeys::Database { org_ids, database } => {
+                let key_manager = DbKeyManager::new(DAL::new(database.clone()));
+                let mut keys = Vec::new();
+                for org in org_ids {
+                    let trusted = key_manager.list_trusted_keys(*org).await?;
+                    keys.extend(trusted.into_iter().map(|key| AuthorKey::new(key, *org)));
+                }
+                Ok(keys)
+            }
+            AuthorKeys::Given(given) => Ok(given.live.clone()),
         }
-        Ok(keys)
+    }
+
+    /// Each key that had the trust at some time. A given trust names only the
+    /// revoked ones.
+    async fn keys_ever_trusted(&self) -> Result<Vec<AuthorKey>, KeyError> {
+        match &self.keys {
+            AuthorKeys::Database { org_ids, database } => {
+                let key_manager = DbKeyManager::new(DAL::new(database.clone()));
+                let keys = key_manager.keys_ever_trusted(org_ids).await?;
+                Ok(keys
+                    .into_iter()
+                    .map(|key| {
+                        let org = key.org_id;
+                        AuthorKey::new(key, org)
+                    })
+                    .collect())
+            }
+            AuthorKeys::Given(given) => Ok(given.revoked.clone()),
+        }
     }
 
     /// The keys that count now, for a catalog.
@@ -169,10 +316,7 @@ impl AuthorTrust {
     /// Returns [`VerificationError::Keys`] when the read of the keys fails.
     pub async fn verifying_keys(&self) -> Result<Vec<VerifyingKey>, VerificationError> {
         let keys = self.live_keys().await?;
-        Ok(keys
-            .iter()
-            .filter_map(|(key, _)| verifying_key(key))
-            .collect())
+        Ok(keys.iter().filter_map(AuthorKey::verifying_key).collect())
     }
 
     /// Finds the key that signed a package. `digest` is the package digest, and
@@ -204,7 +348,7 @@ impl AuthorTrust {
             ),
             Err(e) => {
                 if let Some(code) = e.code() {
-                    let org = self.org_ids.first().copied();
+                    let org = self.org_ids().first().copied();
                     let org = org.unwrap_or(UniversalUuid(uuid::Uuid::nil()));
                     let signer = match e {
                         VerificationError::RevokedSigner { fingerprint } => Some(&**fingerprint),
@@ -227,30 +371,69 @@ impl AuthorTrust {
             .try_into()
             .map_err(|_| VerificationError::MalformedSignature(signature.len()))?;
         let signature = Signature::from_bytes(&bytes);
-        // The same check as the catalog of fidius.
-        let signed = |key: &TrustedKeyInfo| {
-            verifying_key(key).is_some_and(|key| key.verify_strict(digest, &signature).is_ok())
-        };
+        let signed = |key: &AuthorKey| key.signed(digest, &signature);
 
         let keys = self.live_keys().await?;
-        if let Some((key, org)) = keys.into_iter().find(|(key, _)| signed(key)) {
+        if let Some(key) = keys.into_iter().find(signed) {
             return Ok(Author {
-                fingerprint: key.fingerprint,
-                key_name: key.key_name,
-                trusted_by: org,
+                fingerprint: key.fingerprint(),
+                key_name: key.name,
+                trusted_by: key.org_id,
             });
         }
-        let keys = self.key_manager().keys_ever_trusted(&self.org_ids).await?;
-        Err(match keys.into_iter().find(signed) {
+        let keys = self.keys_ever_trusted().await?;
+        Err(match keys.iter().find(|key| signed(key)) {
             Some(key) => VerificationError::RevokedSigner {
-                fingerprint: key.fingerprint,
+                fingerprint: key.fingerprint(),
             },
             None => VerificationError::UntrustedSigner,
         })
     }
 }
 
-/// `None` for a stored key that is not a point of the curve: it signs nothing.
-fn verifying_key(key: &TrustedKeyInfo) -> Option<VerifyingKey> {
-    VerifyingKey::try_from(key.public_key.as_slice()).ok()
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+    use crate::crypto::{generate_signing_keypair, sign_package};
+
+    /// A build that the server starts gets the same answers from the text as from
+    /// the database at that moment.
+    #[tokio::test]
+    async fn the_keys_of_a_text_count_as_those_of_the_database() {
+        let database = crate::database::test_database().await;
+        let keys = DbKeyManager::new(DAL::new(database.clone()));
+        let (tenant, server) = (UniversalUuid::new_v4(), UniversalUuid::new_v4());
+        let [live, revoked, of_server, unknown] = [(); 4].map(|()| generate_signing_keypair());
+        let trust = async |org, key: &crate::crypto::GeneratedKeypair| {
+            let trusted = keys.trust_public_key(org, &key.public_key, Some("release"));
+            trusted.await.unwrap().id
+        };
+        trust(tenant, &live).await;
+        let id = trust(tenant, &revoked).await;
+        keys.revoke_trusted_key(tenant, id).await.unwrap();
+        trust(server, &of_server).await;
+
+        let stored = AuthorTrust::of_database(vec![tenant, server], database, true);
+        let text = stored.to_text().await.unwrap();
+        let given = AuthorTrust::from_text(&text).unwrap();
+        assert!(given.required);
+        let digest = [7u8; 32];
+        let sign = |key: &crate::crypto::GeneratedKeypair| {
+            sign_package(&digest, &key.private_key).unwrap().to_vec()
+        };
+        for (key, owner) in [(&live, tenant), (&of_server, server)] {
+            for trust in [&stored, &given] {
+                let author = trust.check(&digest, Some(&sign(key))).await.unwrap();
+                assert_eq!(author.trusted_by, owner);
+                assert_eq!(author.fingerprint, compute_key_fingerprint(&key.public_key));
+            }
+        }
+        for (key, code) in [(&revoked, "signer_revoked"), (&unknown, "untrusted_signer")] {
+            for trust in [&stored, &given] {
+                let error = trust.check(&digest, Some(&sign(key))).await.unwrap_err();
+                assert_eq!(error.code(), Some(code));
+            }
+        }
+        assert!(AuthorTrust::from_text("{}").is_err());
+    }
 }

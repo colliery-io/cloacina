@@ -122,7 +122,7 @@ struct CargoBuildSuccess {
 
 /// Run the build of one package id.
 ///
-/// It reads the source bytes from the registry, unpacks them, and runs the
+/// It gets the source from the catalog, with its author checked, and runs the
 /// build step of the package language. It returns the cdylib bytes, or the
 /// end of the error output. The bytes are empty for a pure Python package.
 pub async fn execute_build(
@@ -239,10 +239,10 @@ type ProviderRow = (String, String, String, Vec<u8>);
 
 /// The parts of a built package that the describe step reads.
 struct BuiltPackage<'a> {
+    /// The row of the package.
+    package_id: uuid::Uuid,
     /// The built cdylib. Empty for a Python package.
     library: &'a [u8],
-    /// The uploaded package.
-    archive: &'a [u8],
     /// The bundled constructor providers: name and archive.
     providers: &'a [(String, Vec<u8>)],
 }
@@ -272,8 +272,8 @@ async fn describe_stored(
     use cloacina::registry::WorkflowRegistry;
 
     let BuiltPackage {
+        package_id,
         library,
-        archive,
         providers,
     } = built;
     let (package_name, version) = (meta.package_name.as_str(), meta.version.as_str());
@@ -285,9 +285,14 @@ async fn describe_stored(
             .get_python_vendor(package_name, version, &platform)
             .await
             .map_err(|e| format!("failed to read the vendored dependencies for {platform}: {e}"))?;
+        let (_, archive) = registry
+            .get_package_archive(package_id)
+            .await
+            .map_err(|e| format!("failed to load the package archive: {e}"))?
+            .ok_or("the package is no longer in the registry")?;
         crate::describe::describe(
             DescribeInput::Python {
-                archive,
+                archive: &archive,
                 vendored_set: vendored_set.as_deref(),
                 providers,
                 new_version,
@@ -368,37 +373,18 @@ pub(crate) async fn describe_existing(
 ) -> Result<PackageDescription, String> {
     use cloacina::registry::WorkflowRegistry;
 
-    let (meta, source_bytes) = registry
-        .get_source_for_build(package_id)
-        .await
-        .map_err(|e| format!("failed to load the package source: {e}"))?
-        .ok_or_else(|| "the package is no longer in the registry".to_string())?;
+    let Unpacked {
+        meta,
+        work,
+        source_dir,
+        manifest,
+        language,
+    } = fetch_source(registry, package_id, config).await?;
     let library = registry
         .get_compiled_data_by_id(package_id)
         .await
         .map_err(|e| format!("failed to load the built library: {e}"))?
         .unwrap_or_default();
-
-    let tmp_root = config.tmp_root_or_default();
-    std::fs::create_dir_all(&tmp_root)
-        .map_err(|e| format!("failed to ensure tmp_root {}: {e}", tmp_root.display()))?;
-    let work = TempDir::new_in(&tmp_root)
-        .map_err(|e| format!("failed to create a scratch folder: {e}"))?;
-
-    let archive_path = work.path().join("pkg.cloacina");
-    std::fs::write(&archive_path, &source_bytes)
-        .map_err(|e| format!("failed to stage the archive: {e}"))?;
-    let extract_dir = work.path().join("source");
-    std::fs::create_dir_all(&extract_dir)
-        .map_err(|e| format!("failed to prepare the extract folder: {e}"))?;
-    let source_dir = tokio::task::spawn_blocking(move || {
-        cloacina_workflow_plugin::unpack_limit::unpack_package(&archive_path, &extract_dir)
-    })
-    .await
-    .map_err(|e| format!("unpack task panicked: {e}"))?
-    .map_err(|e| format!("unpack of the package archive failed: {e}"))?;
-    let manifest = load_manifest(&source_dir)?;
-    let language = manifest_language(&manifest);
     if language != "python" && library.is_empty() {
         return Err("the package row holds no built library".to_string());
     }
@@ -412,8 +398,8 @@ pub(crate) async fn describe_existing(
         &meta,
         false,
         BuiltPackage {
+            package_id,
             library: if language == "python" { &[] } else { &library },
-            archive: &source_bytes,
             providers: &providers,
         },
         work.path(),
@@ -454,74 +440,62 @@ pub(crate) async fn open_stored_library(
         .map(|_| ())
 }
 
-/// The source of a claimed package, unpacked in a scratch folder of this
-/// build. Dropping this value removes the folder.
+/// The source of a package, unpacked in a scratch folder of this build.
+/// Dropping this value removes the folder.
 pub(crate) struct Unpacked {
     pub meta: cloacina::registry::types::WorkflowMetadata,
-    pub source_bytes: Vec<u8>,
     pub work: TempDir,
     pub source_dir: PathBuf,
     pub manifest: toml::Value,
     pub language: String,
 }
 
-/// Read the source of `package_id` and unpack it. The build and the fetch
-/// step (CLOACINA-T-1484) start here.
+/// Get the source of `package_id` from the catalog. The registry checks the
+/// author first (CLOACINA-T-1781), so each step that runs code of a package, or
+/// fetches for it, starts here.
+async fn fetch_source(
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
+    package_id: uuid::Uuid,
+    config: &CompilerConfig,
+) -> Result<Unpacked, String> {
+    let tmp_root = config.tmp_root_or_default();
+    std::fs::create_dir_all(&tmp_root)
+        .map_err(|e| format!("failed to ensure tmp_root {}: {e}", tmp_root.display()))?;
+    let work =
+        TempDir::new_in(&tmp_root).map_err(|e| format!("failed to create build tmpdir: {e}"))?;
+    let source = registry
+        .fetch_source(package_id, &work.path().join("source"))
+        .await
+        .map_err(|e| format!("the source of the package cannot be used: {e}"))?;
+    let manifest = load_manifest(&source.dir)?;
+    let language = manifest_language(&manifest);
+    Ok(Unpacked {
+        meta: source.metadata,
+        work,
+        source_dir: source.dir,
+        manifest,
+        language,
+    })
+}
+
+/// The source of a package for a build. The build and the fetch step
+/// (CLOACINA-T-1484) start here.
 pub(crate) async fn unpack_claimed(
     registry: &WorkflowRegistryImpl<PackageBlobStore>,
     package_id: uuid::Uuid,
     config: &CompilerConfig,
 ) -> Result<Unpacked, String> {
-    let (meta, source_bytes) = registry
-        .get_source_for_build(package_id)
-        .await
-        .map_err(|e| format!("failed to load source for {package_id}: {e}"))?
-        .ok_or_else(|| format!("package {package_id} disappeared between claim and build"))?;
-
-    let tmp_root = config.tmp_root_or_default();
-    std::fs::create_dir_all(&tmp_root)
-        .map_err(|e| format!("failed to ensure tmp_root {}: {e}", tmp_root.display()))?;
-
-    let work =
-        TempDir::new_in(&tmp_root).map_err(|e| format!("failed to create build tmpdir: {e}"))?;
-
-    let archive_path = work.path().join("pkg.cloacina");
-    std::fs::write(&archive_path, &source_bytes)
-        .map_err(|e| format!("failed to stage archive: {e}"))?;
-
-    let extract_dir = work.path().join("source");
-    std::fs::create_dir_all(&extract_dir)
-        .map_err(|e| format!("failed to prepare extract dir: {e}"))?;
-
-    let archive_path_inner = archive_path.clone();
-    let extract_dir_inner = extract_dir.clone();
-    let source_dir = tokio::task::spawn_blocking(move || {
-        cloacina_workflow_plugin::unpack_limit::unpack_package(
-            &archive_path_inner,
-            &extract_dir_inner,
-        )
-    })
-    .await
-    .map_err(|e| format!("unpack task panicked: {e}"))?
-    .map_err(|e| format!("unpack of the package archive failed: {e}"))?;
-
-    let manifest = load_manifest(&source_dir)?;
-    let language = manifest_language(&manifest);
+    let unpacked = fetch_source(registry, package_id, config).await?;
     // CLOACINA-T-1662: before cargo reads a path of the package, also in the
     // fetch container, which has the credentials of the package sources.
     // CLOACINA-T-1728: a path on this machine only in a folder that the
     // operator allows.
-    let paths =
-        cloacina_workflow_plugin::package_paths::check_package_paths(&source_dir, &language)?;
+    let paths = cloacina_workflow_plugin::package_paths::check_package_paths(
+        &unpacked.source_dir,
+        &unpacked.language,
+    )?;
     cloacina_workflow_plugin::package_paths::refuse_paths_outside(&config.local_paths(), &paths)?;
-    Ok(Unpacked {
-        meta,
-        source_bytes,
-        work,
-        source_dir,
-        manifest,
-        language,
-    })
+    Ok(unpacked)
 }
 
 /// Sets the modification time of each file under `dir` to now
@@ -569,7 +543,6 @@ async fn run_build(
 
     let Unpacked {
         meta,
-        source_bytes,
         work,
         source_dir,
         manifest,
@@ -795,8 +768,8 @@ async fn run_build(
                         &meta,
                         true,
                         BuiltPackage {
+                            package_id,
                             library: &success.artifact,
-                            archive: &source_bytes,
                             providers: &providers,
                         },
                         work.path(),
@@ -2022,7 +1995,8 @@ mod tests {
             describe_program: None,
             sccache_env: Vec::new(),
             fetched: None,
-            builder_key: None,
+            builder_key: Default::default(),
+            authors: Default::default(),
         }
     }
 

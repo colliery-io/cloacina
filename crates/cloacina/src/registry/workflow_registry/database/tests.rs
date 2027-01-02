@@ -87,31 +87,17 @@ async fn test_get_compiled_data_for_target_is_version_and_triple_scoped() {
         .unwrap();
 
     // Simulated second arch: the per-target compiler stored ITS cdylib.
-    let dal = crate::dal::DAL::new(db);
-    dal.workflow_packages()
-        .upsert_artifact(
-            "arch-pkg",
-            "1.0.0",
-            None,
-            "testarch-testos",
-            "digest-testarch",
-            b"testarch-bytes".to_vec(),
-        )
-        .await
-        .unwrap();
+    let stored = registry
+        .store_target_build(pkg_id, "testarch-testos", b"testarch-bytes".to_vec())
+        .await;
+    assert!(stored.unwrap());
     // A DIFFERENT VERSION's artifact for the same triple — must never leak
     // into 1.0.0's selection.
-    dal.workflow_packages()
-        .upsert_artifact(
-            "arch-pkg",
-            "2.0.0",
-            None,
-            "otherarch-testos",
-            "digest-otherarch-v2",
-            b"v2-otherarch-bytes".to_vec(),
-        )
-        .await
-        .unwrap();
+    let second = upload_and_build(&registry, "arch-pkg", "2.0.0", "hash-v2").await;
+    let stored = registry
+        .store_target_build(second, "otherarch-testos", b"v2-otherarch-bytes".to_vec())
+        .await;
+    assert!(stored.unwrap());
 
     // The simulated arch loads ITS OWN cdylib.
     let got = registry
@@ -1610,11 +1596,7 @@ async fn the_check_after_a_revoke_goes_over_the_stored_versions_until_each_run_i
         .trust_public_key(org, &keypair.public_key, None)
         .await
         .unwrap();
-    let trust = AuthorTrust {
-        org_ids: vec![org],
-        database: registry.database.clone(),
-        required: true,
-    };
+    let trust = AuthorTrust::of_database(vec![org], registry.database.clone(), true);
     let registry = std::sync::Arc::new(registry.author_trust(trust));
     let run = async |pin: Option<(Uuid, &str)>| {
         let id = dal

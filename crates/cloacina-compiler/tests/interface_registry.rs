@@ -265,7 +265,8 @@ fn config(home: &Path) -> CompilerConfig {
         describe_program: Some(PathBuf::from(env!("CARGO_BIN_EXE_cloacina-compiler"))),
         sccache_env: Vec::new(),
         fetched: None,
-        builder_key: None,
+        builder_key: Default::default(),
+        authors: Default::default(),
     }
 }
 

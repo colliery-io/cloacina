@@ -349,8 +349,17 @@ compiler can read.
 
 The compiler signs its builds with a [builder key](../security/manage-builder-keys/).
 A build that the server starts gets the key of its tenant. A compiler that you
-run yourself makes its own key in its home folder, or reads it from
-`CLOACINA_BUILDER_KEY`.
+run yourself makes its own key in its home folder. It can also read the key from
+`CLOACINA_BUILDER_KEY` or from the file of `--builder-key-file`.
+
+## The check of the author
+
+Before the compiler fetches a dependency or runs code of a package, it checks the
+signature of the author. A package of a revoked or unknown author gets the build
+status `failed`. With `--require-signatures`, the compiler also refuses a package
+with no signature, and it does not start without a builder key. Give it the same
+`--require-signatures` and `--verification-org-id` as the server. See
+[Require signed packages](../require-signed-packages/#how-the-compiler-checks-a-package).
 
 ## The schema check at start
 
@@ -584,7 +593,8 @@ caches.
 - The host must resolve from the tenant namespaces. Use a full Service name
   (`<service>.<namespace>.svc.cluster.local`).
 - The Secret also holds the [builder key](../security/manage-builder-keys/) of
-  the tenant. The server writes the key before each build.
+  the tenant, and the public keys of the trusted authors. The server writes
+  them before each build.
 - The server writes the key `python-index-url` of the Secret empty. The
   Python index URL is in the package sources Secret, for the fetch container
   only (see below).

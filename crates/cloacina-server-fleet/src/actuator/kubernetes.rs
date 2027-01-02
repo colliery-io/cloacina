@@ -954,9 +954,7 @@ impl KubernetesActuator {
         notice: Option<Arc<dyn super::KeyRevocationNotice>>,
     ) -> Result<Self, ActuatorError> {
         let ops = Arc::new(KubeApiOps::in_cluster()?);
-        let credentials = Arc::new(super::compiler::AdminBuildCredentials::new(
-            database.clone(),
-        ));
+        let admin = database.clone();
         // CLOACINA-T-1483.
         let sources = Arc::new(super::compiler::AdminPackageSources::new(database.clone()));
         let namespaces = Arc::new(TenantNamespaces::new(
@@ -984,7 +982,13 @@ impl KubernetesActuator {
             reported: Default::default(),
         };
         Ok(match compilers {
-            Some(settings) => actuator.with_compilers(ops, settings, credentials, sources),
+            Some(settings) => {
+                let credentials = Arc::new(super::compiler::AdminBuildCredentials::new(
+                    admin,
+                    settings.security.clone(),
+                ));
+                actuator.with_compilers(ops, settings, credentials, sources)
+            }
             None => actuator,
         })
     }

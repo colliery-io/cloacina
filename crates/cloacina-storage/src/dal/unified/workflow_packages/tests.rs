@@ -27,6 +27,41 @@ async fn unique_dal() -> DAL {
 }
 
 #[cfg(feature = "sqlite")]
+impl WorkflowPackagesDAL<'_> {
+    /// Writes the library of a version for one target, as the registry does
+    /// after a per-target build.
+    async fn insert_artifact(
+        &self,
+        package_name: &str,
+        version: &str,
+        target_triple: &str,
+        content_hash: &str,
+        compiled_data: Vec<u8>,
+    ) {
+        use crate::database::schema::unified::package_artifacts;
+        use crate::database::universal_types::{
+            UniversalBinary, UniversalTimestamp, UniversalUuid,
+        };
+        let row = crate::dal::unified::models::NewPackageArtifact {
+            id: UniversalUuid::new_v4(),
+            package_name: package_name.to_string(),
+            version: version.to_string(),
+            tenant_id: None,
+            target_triple: target_triple.to_string(),
+            content_hash: content_hash.to_string(),
+            compiled_data: UniversalBinary::new(compiled_data),
+            created_at: UniversalTimestamp::now(),
+        };
+        crate::interact_on_backend!(self.dal, |conn| {
+            diesel::insert_into(package_artifacts::table)
+                .values(&row)
+                .execute(conn)
+        })
+        .unwrap();
+    }
+}
+
+#[cfg(feature = "sqlite")]
 fn sample_metadata(name: &str, version: &str) -> PackageMetadata {
     PackageMetadata {
         package_name: name.to_string(),
@@ -459,9 +494,8 @@ async fn test_python_vendor_artifacts_are_stored_per_platform() {
     );
 
     // A library row of the same version is left alone by a replace.
-    wp.upsert_artifact("etl", "1.0.0", None, "x86_64-linux", "lib", b"lib".to_vec())
-        .await
-        .unwrap();
+    wp.insert_artifact("etl", "1.0.0", "x86_64-linux", "lib", b"lib".to_vec())
+        .await;
     wp.replace_python_vendor_artifacts("etl", "1.0.0", vec![set("x86_64-linux", b"new")])
         .await
         .unwrap();
@@ -643,16 +677,8 @@ async fn a_build_by_digest_carries_its_target() {
         .unwrap();
     assert_eq!(build.target_triple.as_deref(), Some("riscv64-linux"));
 
-    wp.upsert_artifact(
-        "targets",
-        "1.0.0",
-        None,
-        "s390x-linux",
-        "digest-s390x",
-        vec![8],
-    )
-    .await
-    .unwrap();
+    wp.insert_artifact("targets", "1.0.0", "s390x-linux", "digest-s390x", vec![8])
+        .await;
     let build = wp
         .get_build_by_content_hash("digest-s390x")
         .await
@@ -900,16 +926,14 @@ async fn test_delete_is_refused_while_pinned_and_then_removes_artifacts() {
     let dal = unique_dal().await;
     let wp = dal.workflow_packages();
     let id = store_built(&dal, "t1098", "1.0.0", "digest-primary", vec![9]).await;
-    wp.upsert_artifact(
+    wp.insert_artifact(
         "t1098",
         "1.0.0",
-        None,
         "aarch64-unknown-linux-gnu",
         "digest-lib",
         vec![1],
     )
-    .await
-    .unwrap();
+    .await;
     wp.replace_python_vendor_artifacts(
         "t1098",
         "1.0.0",
@@ -1047,22 +1071,18 @@ async fn test_artifact_digest_for_target_is_version_scoped() {
 
     // Version 1 has builds for two triples, version 2 for one. The row of
     // version 1 is stored first, so a lookup with no version returned it.
-    wp.upsert_artifact("multi", "1.0.0", None, triple, "arm-v1", vec![1])
-        .await
-        .unwrap();
-    wp.upsert_artifact(
+    wp.insert_artifact("multi", "1.0.0", triple, "arm-v1", vec![1])
+        .await;
+    wp.insert_artifact(
         "multi",
         "1.0.0",
-        None,
         "riscv64gc-unknown-linux-gnu",
         "rv-v1",
         vec![3],
     )
-    .await
-    .unwrap();
-    wp.upsert_artifact("multi", "2.0.0", None, triple, "arm-v2", vec![2])
-        .await
-        .unwrap();
+    .await;
+    wp.insert_artifact("multi", "2.0.0", triple, "arm-v2", vec![2])
+        .await;
 
     assert_eq!(
         wp.get_artifact_digest_for_target("multi", "2.0.0", triple)

@@ -40,6 +40,41 @@ spec:
       {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- if not .Values.compiler.builderKey.existingSecret }}
+      # The compiler signs its builds with the builder key that the server keeps
+      # for the tenant, so the key is the same after each restart and no key is
+      # in the release (CLOACINA-T-1781). This container has the server key
+      # (CLOACINA_SECRET_KEK), which opens the secrets of each tenant. It ends
+      # before the compiler starts: the code of a package cannot reach it.
+      initContainers:
+        - name: builder-key
+          image: {{ include "cloacina-server.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - "builder-key"
+            - "export"
+            - "--tenant"
+            - {{ include "cloacina-server.compilerTenant" . | quote }}
+            - "--output"
+            - "/var/cloacina/builder-key/key"
+            # The server makes the tables and the tenant on a new install.
+            - "--wait-s"
+            - "600"
+          env:
+            {{- include "cloacina-server.databaseUrlEnv" . | trim | nindent 12 }}
+            {{- range .Values.server.extraEnv }}
+            {{- if eq .name "CLOACINA_SECRET_KEK" }}
+            {{- toYaml (list .) | nindent 12 }}
+            {{- end }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.compiler.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.compiler.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: builder-key
+              mountPath: /var/cloacina/builder-key
+      {{- end }}
       containers:
         - name: cloacina-compiler
           image: {{ include "cloacina-server.compilerImage" . | quote }}
@@ -61,6 +96,14 @@ spec:
             # compiled dependencies are reused (CLOACINA-T-1188).
             - "--cargo-target-dir"
             - "/workspace/target"
+            {{- if .Values.server.requireSignatures }}
+            # The compiler checks the author of a package as the server does.
+            - "--require-signatures"
+            {{- end }}
+            {{- if .Values.server.verificationOrgId }}
+            - "--verification-org-id"
+            - {{ .Values.server.verificationOrgId | quote }}
+            {{- end }}
             {{- range .Values.compiler.allowLocalPaths }}
             - "--allow-local-path"
             - {{ . | quote }}
@@ -112,25 +155,18 @@ spec:
               value: "/home/cloacina"
             - name: CARGO_HOME
               value: "/var/cloacina/cargo"
-            {{- if .Values.postgresql.enabled }}
-            # The password of bundled Postgres, from its Secret
-            # (CLOACINA-T-1069).
-            - name: CLOACINA_BUNDLED_DB_PASSWORD
+            {{- include "cloacina-server.databaseUrlEnv" . | trim | nindent 12 }}
+            {{- with .Values.compiler.builderKey }}
+            {{- if .existingSecret }}
+            - name: CLOACINA_BUILDER_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Release.Name }}-postgresql
-                  key: POSTGRES_PASSWORD
-            - name: DATABASE_URL
-              value: "postgres://{{ .Values.postgresql.auth.username }}:$(CLOACINA_BUNDLED_DB_PASSWORD)@{{ .Release.Name }}-postgresql:5432/{{ .Values.postgresql.auth.database }}"
-            {{- else if .Values.databaseUrlSecretRef.name }}
-            - name: DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.databaseUrlSecretRef.name }}
-                  key: {{ .Values.databaseUrlSecretRef.key }}
+                  name: {{ .existingSecret }}
+                  key: {{ .key }}
             {{- else }}
-            - name: DATABASE_URL
-              value: {{ .Values.database.url | quote }}
+            - name: CLOACINA_BUILDER_KEY_FILE
+              value: "/var/cloacina/builder-key/key"
+            {{- end }}
             {{- end }}
             {{- if .Values.compiler.python.indexUrl }}
             # In the environment, not in the arguments: the compiler gives it
@@ -162,6 +198,11 @@ spec:
               mountPath: /home/cloacina
             - name: cargo-home
               mountPath: /var/cloacina/cargo
+            {{- if not .Values.compiler.builderKey.existingSecret }}
+            - name: builder-key
+              mountPath: /var/cloacina/builder-key
+              readOnly: true
+            {{- end }}
             {{- with include "cloacina-server.extraCaBundleMount" . | trim }}{{ . | nindent 12 }}{{ end }}
       volumes:
         - name: target
@@ -172,6 +213,13 @@ spec:
         - name: cargo-home
           emptyDir:
             sizeLimit: {{ .Values.compiler.buildCacheSize }}
+        {{- if not .Values.compiler.builderKey.existingSecret }}
+        # In memory: the key goes with the pod.
+        - name: builder-key
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        {{- end }}
         - name: tmp
           emptyDir: {}
         - name: home

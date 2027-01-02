@@ -148,6 +148,16 @@ pub fn needs_new_build_reason(built_for: Option<u32>, why: &str) -> String {
     )
 }
 
+/// The text of a package that gets no rebuild from its kept source, because the
+/// compiler may not run its code (CLOACINA-T-1781). `why` says what to do.
+pub fn refused_rebuild_reason(built_for: Option<u32>, why: &str) -> String {
+    format!(
+        "{}; this release loads plugin interface {PLUGIN_INTERFACE_VERSION}. The compiler did \
+         not build the package again: {why}",
+        built_for_text(built_for)
+    )
+}
+
 /// The text of a package that needs a new publish because the maintenance
 /// build could not fetch its dependencies, `tries` times (CLOACINA-T-1499).
 /// The step is to fix the source the reason names: the `cloacina` pin is not

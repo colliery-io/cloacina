@@ -171,6 +171,8 @@ With `--require-signatures`, the server verifies the signature in each uploaded 
 
 **The private key stays with the publisher.** A publisher signs on its own machine; the server holds only the public keys of publishers. A breach of the server gives an attacker no key that signs packages.
 
+**The compiler checks the author too.** A package can wait between its upload and its build, and a build runs code of the package. So the compiler reads the trusted keys before the first step of a build, and again in the transaction that stores the build. A build Job of the server cannot read the trusted keys, because its database role reaches only its tenant. It gets the public keys from the server when it starts, and can miss a revoke during its build.
+
 **The check runs again at load.** A row in the tenant's tables is not enough: a caller that can write a tenant's schema cannot make a package load without a signature by a trusted key. The trusted keys are in the global schema, which a tenant's database role cannot reach.
 
 **A revoke unloads.** A revoked key signs no new upload, and the loaded packages that it signed stop on every replica within about two reconciler passes, with no notice needed: their runs are cancelled, the agents stop the tasks of those runs, and the version is refused until a live trusted key signs it again. A task marked `inline` is the exception: it runs to its end on the agent, and its result is not used. This outage is by design: publish new versions with another trusted key before the revoke, or accept it. See [Require Signed Packages](../../../how-to/service/require-signed-packages/#how-the-server-checks-a-package-at-load).
@@ -190,7 +192,7 @@ Packages are signed with Ed25519 keys, identified by the SHA-256 fingerprint of 
 
 ### Builder keys
 
-The compiler signs each build with the builder key of its tenant, which is not a key of the publisher. Each tenant has its own key, because a signature does not name the tenant: with one key for all, a build that is copied to another tenant would verify. The server stores the private keys encrypted with `CLOACINA_SECRET_KEK`, bound to the tenant, in the global schema that no tenant role and no build role can reach. A build gets only the key of its own tenant. Build code runs next to the compiler and can read that key, so the key proves that a build came from the tenant's compiler, not that the package is harmless. See [Builder Keys](../../../how-to/service/security/manage-builder-keys/).
+The compiler signs each build with the builder key of its tenant, which is not a key of the publisher. Each tenant has its own key, because a signature does not name the tenant: with one key for all, a build that is copied to another tenant would verify. The server stores the private keys encrypted with `CLOACINA_SECRET_KEK`, bound to the tenant, in the global schema that no tenant role and no build role can reach. So a server that requires signatures needs that key, and does not start without it. A build gets only the key of its own tenant. Build code runs next to the compiler and can read that key, so the key proves that a build came from the tenant's compiler, not that the package is harmless. See [Builder Keys](../../../how-to/service/security/manage-builder-keys/).
 
 ### What it doesn't protect against
 

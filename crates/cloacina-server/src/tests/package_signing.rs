@@ -1752,11 +1752,7 @@ async fn an_unsigned_package_put_into_a_tenant_is_refused_at_load() {
         .trust_public_key(org, &keypair.public_key, None)
         .await
         .expect("trust");
-    let mut registry = registry.author_trust(AuthorTrust {
-        org_ids: vec![org],
-        database,
-        required: true,
-    });
+    let mut registry = registry.author_trust(AuthorTrust::of_database(vec![org], database, true));
     let again = registry
         .register_workflow_package(sign(&bytes, &keypair))
         .await

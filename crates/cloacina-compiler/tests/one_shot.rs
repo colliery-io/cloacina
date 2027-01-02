@@ -29,6 +29,8 @@
 //!   (CLOACINA-T-1484): the build after the fetch, and a failed fetch.
 //! - The two containers of a maintenance build (CLOACINA-T-1496), and the
 //!   tries of a failed maintenance fetch (CLOACINA-T-1499).
+//! - The author of a package, and the signed build (CLOACINA-T-1781): a revoke
+//!   before and during a build, and a compiler that stops during a build.
 //!
 //! Run with `--features sqlite`.
 
@@ -148,7 +150,8 @@ fn test_config(home: &Path) -> CompilerConfig {
         describe_program: Some(compiler_bin()),
         sccache_env: Vec::new(),
         fetched: None,
-        builder_key: None,
+        builder_key: Default::default(),
+        authors: Default::default(),
     }
 }
 
@@ -624,15 +627,10 @@ fn plain_rust_archive(name: &str) -> Vec<u8> {
     pack_dir(&pkg)
 }
 
-/// A describe program that refuses each library as one of the plugin
-/// interface before this one: each stored library is due for a rebuild, and
-/// each rebuild still has the old interface.
-fn old_interface_describer(dir: &Path) -> PathBuf {
-    use cloacina::fleet::PLUGIN_INTERFACE_VERSION;
-    use cloacina::registry::plugin_interface::interface_mismatch;
+/// A program with the shell commands `text`.
+fn script(dir: &Path, text: &str) -> PathBuf {
     use std::io::Write;
-    let mismatch = interface_mismatch(PLUGIN_INTERFACE_VERSION - 1, PLUGIN_INTERFACE_VERSION);
-    let path = dir.join("old-interface-describe");
+    let path = dir.join("describe-script");
     // A child process writes the script, so no write handle of it leaks into
     // a child of a parallel test (CLOACINA-T-1415).
     let mut child = Command::new("/bin/sh")
@@ -645,10 +643,20 @@ fn old_interface_describer(dir: &Path) -> PathBuf {
         .stdin
         .take()
         .unwrap()
-        .write_all(format!("#!/bin/sh\necho '{mismatch}' >&2\nexit 1\n").as_bytes())
+        .write_all(format!("#!/bin/sh\n{text}\n").as_bytes())
         .unwrap();
     assert!(child.wait().unwrap().success());
     path
+}
+
+/// A describe program that refuses each library as one of the plugin
+/// interface before this one: each stored library is due for a rebuild, and
+/// each rebuild still has the old interface.
+fn old_interface_describer(dir: &Path) -> PathBuf {
+    use cloacina::fleet::PLUGIN_INTERFACE_VERSION;
+    use cloacina::registry::plugin_interface::interface_mismatch;
+    let mismatch = interface_mismatch(PLUGIN_INTERFACE_VERSION - 1, PLUGIN_INTERFACE_VERSION);
+    script(dir, &format!("echo '{mismatch}' >&2\nexit 1"))
 }
 
 /// CLOACINA-T-1496: the fetch container of a maintenance build fetches for
@@ -1122,4 +1130,284 @@ async fn maintenance_runs_both_passes_until_they_find_nothing() {
     let stats = registry.build_queue_stats().await.unwrap();
     assert_eq!(stats.undescribed, 0);
     assert_eq!(stats.interface_due, 0);
+}
+
+/// A SQLite file with one trusted author (CLOACINA-T-1781).
+struct Authors {
+    db: FileDb,
+    registry: Registry,
+    database: cloacina::Database,
+    author: cloacina::crypto::GeneratedKeypair,
+    trusted: cloacina::UniversalUuid,
+}
+
+impl Authors {
+    async fn new() -> Self {
+        use cloacina::security::{AuthorTrust, KeyManager, SecurityConfig, tenant_org_id};
+
+        let (db, registry) = file_db().await;
+        let database = cloacina::Database::new(&db.url, "", 1);
+        let author = cloacina::crypto::generate_signing_keypair();
+        let trusted = cloacina::security::DbKeyManager::new(Self::dal(&database))
+            .trust_public_key(tenant_org_id("public"), &author.public_key, Some("robin"))
+            .await
+            .unwrap();
+        let trust = AuthorTrust::of_tenant(
+            "public",
+            database.clone(),
+            &SecurityConfig::require_signatures(),
+        );
+        Self {
+            registry: registry.author_trust(trust),
+            db,
+            database,
+            author,
+            trusted: trusted.id,
+        }
+    }
+
+    fn dal(database: &cloacina::Database) -> cloacina::dal::DAL {
+        cloacina::dal::DAL::new(database.clone())
+    }
+
+    async fn revoke(&self) {
+        use cloacina::security::{KeyManager, tenant_org_id};
+        cloacina::security::DbKeyManager::new(Self::dal(&self.database))
+            .revoke_trusted_key(tenant_org_id("public"), self.trusted)
+            .await
+            .unwrap();
+    }
+
+    /// A signed Rust package with the build script `script`.
+    fn package(&self, script: &str) -> Vec<u8> {
+        happy_rust_archive(|pkg| {
+            std::fs::write(pkg.join("build.rs"), script).unwrap();
+            let digest = fidius_core::package::package_digest(pkg).unwrap();
+            let signature = cloacina::crypto::sign_package(&digest, &self.author.private_key);
+            std::fs::write(pkg.join("package.sig"), signature.unwrap()).unwrap();
+        })
+    }
+
+    fn compiler(&self, extra: &[&str]) -> Command {
+        let mut command = Command::new(compiler_bin());
+        command
+            .args(["--database-url", &self.db.url, "--require-signatures"])
+            .arg("--home")
+            .arg(&self.db.home)
+            .arg("--cargo-target-dir")
+            .arg(self.db.home.join("target"))
+            .arg("--allow-local-path")
+            .arg(workspace_root())
+            .args(["--cargo-flags-replace=build", "--cargo-flags-replace=--lib"])
+            .args(["--build-timeout-s", "1200"])
+            .args(extra);
+        command
+    }
+
+    /// The library that a loader gets for the version in service, when it trusts
+    /// only `key`.
+    async fn library(&self, key: &[u8]) -> Result<Vec<u8>, fidius_catalog::CatalogError> {
+        use cloacina::dal::unified::package_catalog::{NAMESPACE, PackageIndex};
+        let cache = tempfile::TempDir::new().unwrap();
+        let catalog = fidius_catalog::Catalog::builder()
+            .namespace(NAMESPACE)
+            .index(PackageIndex::new(self.database.clone()))
+            .blobs(PackageBlobStore::new(self.database.clone()))
+            .cache(cache.path())
+            .builder_keys([key.try_into().unwrap()])
+            .build()?;
+        let library = catalog
+            .verified_library("compiler-happy-rust", "0.1.0")
+            .await?;
+        Ok(std::fs::read(library.path()).unwrap())
+    }
+}
+
+/// Waits until `path` is there.
+fn wait_for(path: &Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    while !path.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The text of a build script that makes the file `ran`. It then waits while the
+/// file `hold` is there.
+fn marking_script(ran: &Path, hold: &Path) -> String {
+    format!(
+        "fn main() {{\n    std::fs::write({:?}, \"\").unwrap();\n    while \
+         std::path::Path::new({:?}).exists() {{\n        \
+         std::thread::sleep(std::time::Duration::from_millis(50));\n    }}\n}}\n",
+        ran.display().to_string(),
+        hold.display().to_string(),
+    )
+}
+
+/// CLOACINA-T-1781: the compiler refuses a package whose author lost the trust
+/// after the upload. No step starts: not the fetch, not cargo, not the build
+/// script of the package. The reason is in the row.
+#[tokio::test]
+#[serial]
+async fn a_revoked_author_is_refused_before_the_code_of_the_package_runs() {
+    for step in ["fetch", "build"] {
+        let mut authors = Authors::new().await;
+        let ran = authors.db.home.join("ran");
+        let archive = authors.package(&marking_script(&ran, Path::new("/nonexistent")));
+        let id = register_and_claim(&mut authors.registry, archive).await;
+        authors.revoke().await;
+
+        let fetch = fetch_folders(&authors.db.home);
+        let id_arg = id.to_string();
+        let (dir, private) = (
+            fetch.fetch_dir.display().to_string(),
+            fetch.private_dir.display().to_string(),
+        );
+        let mut args = vec!["--build-id", &id_arg];
+        if step == "fetch" {
+            args.extend(["--fetch-only", "--fetch-dir", &dir]);
+            args.extend(["--fetch-private-dir", &private]);
+        }
+        let output = authors.compiler(&args).output().unwrap();
+
+        assert_eq!(output.status.code(), Some(3), "{}", status_of(&output));
+        let (status, error) = build_status(&authors.registry, id).await;
+        let error = error.unwrap_or_default();
+        assert_eq!(status, "failed", "{step}");
+        assert!(error.contains("revoked"), "{step}: {error}");
+        assert!(!ran.exists(), "{step}: the code of the package ran");
+        assert!(!authors.db.home.join("target").exists(), "{step}");
+        assert!(!fetch.fetch_dir.join("cargo-home").exists(), "{step}");
+    }
+}
+
+/// CLOACINA-T-1781: the author loses the trust while the package builds. The
+/// build is not stored, the version does not go into service, and the row has
+/// the reason.
+#[tokio::test]
+#[serial]
+async fn a_revoke_during_a_build_ends_in_a_failed_build() {
+    let mut authors = Authors::new().await;
+    let (ran, hold) = (authors.db.home.join("ran"), authors.db.home.join("hold"));
+    std::fs::create_dir_all(&authors.db.home).unwrap();
+    std::fs::write(&hold, "").unwrap();
+    let archive = authors.package(&marking_script(&ran, &hold));
+    let id = register_and_claim(&mut authors.registry, archive).await;
+    let key = cloacina::security::BuilderKey::generate();
+    let compiler = authors
+        .compiler(&["--build-id", &id.to_string()])
+        .env("CLOACINA_BUILDER_KEY", key.to_secret_text().as_str())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    wait_for(&ran);
+    authors.revoke().await;
+    std::fs::remove_file(&hold).unwrap();
+    let output = compiler.wait_with_output().unwrap();
+
+    assert_eq!(output.status.code(), Some(3), "{}", status_of(&output));
+    let (status, error) = build_status(&authors.registry, id).await;
+    assert_eq!(status, "failed");
+    let error = error.unwrap_or_default();
+    assert!(error.contains("revoked"), "{error}");
+    assert!(authors.library(&key.public_key()).await.is_err());
+}
+
+/// CLOACINA-T-1781: a compiler that runs all the time stops during a build, as
+/// with a node that goes. The queue gives the package to the next compiler. Its
+/// build has the signature of the key in its home folder.
+#[tokio::test]
+#[serial]
+async fn a_package_of_a_stopped_compiler_builds_again_and_is_signed() {
+    let mut authors = Authors::new().await;
+    let (ran, hold) = (authors.db.home.join("ran"), authors.db.home.join("hold"));
+    std::fs::create_dir_all(&authors.db.home).unwrap();
+    std::fs::write(&hold, "").unwrap();
+    let archive = authors.package(&marking_script(&ran, &hold));
+    let id = authors
+        .registry
+        .register_workflow_package(archive)
+        .await
+        .unwrap();
+    let start = || {
+        authors
+            .compiler(&["--bind", "127.0.0.1:0", "--poll-interval-ms", "200"])
+            .args(["--heartbeat-interval-s", "1", "--stale-threshold-s", "3"])
+            .args(["--sweep-interval-s", "1"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+
+    let mut first = start();
+    wait_for(&ran);
+    first.kill().unwrap();
+    first.wait().unwrap();
+    assert_eq!(build_status(&authors.registry, id).await.0, "building");
+    std::fs::remove_file(&hold).unwrap();
+
+    let mut second = start();
+    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    let end = loop {
+        let end = build_status(&authors.registry, id).await;
+        if !["pending", "building"].contains(&end.0.as_str()) {
+            break end;
+        }
+        assert!(std::time::Instant::now() < deadline, "no build ended");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    second.kill().unwrap();
+    second.wait().unwrap();
+
+    assert_eq!(end.0, "success", "{:?}", end.1);
+    let keys = cloacina::security::BuilderKeyStore::new(Authors::dal(&authors.database))
+        .trusted(cloacina::security::tenant_org_id("public"))
+        .await
+        .unwrap();
+    assert_eq!(keys.len(), 1, "one home folder, one key");
+    let library = authors.library(&keys[0]).await.unwrap();
+    let stored = authors.registry.get_compiled_data_by_id(id).await.unwrap();
+    assert_eq!(Some(library), stored);
+}
+
+/// CLOACINA-T-1781: the interface pass opens a stored library, which runs its
+/// code. It opens none of a revoked author, and builds none again.
+#[tokio::test]
+#[serial]
+async fn the_interface_pass_opens_no_library_of_a_revoked_author() {
+    let mut authors = Authors::new().await;
+    let home = authors.db.home.clone();
+    std::fs::create_dir_all(&home).unwrap();
+    let archive = authors.package("fn main() {}");
+    let id = register_and_claim(&mut authors.registry, archive).await;
+    let key = cloacina::security::BuilderKey::generate();
+    authors.registry = authors.registry.builder_key(Some(key));
+    authors
+        .registry
+        .mark_build_success(id, b"an old library".to_vec())
+        .await
+        .unwrap();
+    authors.revoke().await;
+
+    let mut config = test_config(&home);
+    let opened = home.join("opened");
+    config.describe_program = Some(script(&home, &format!("touch '{}'", opened.display())));
+    let end = cloacina_compiler::run_maintenance(&authors.registry, &config)
+        .await
+        .expect("maintenance");
+    assert_eq!(end.interface_checked, 1);
+    assert!(
+        !opened.exists(),
+        "the library of a revoked author was opened"
+    );
+    assert!(!home.join("target").exists(), "a build started");
+    let marked = authors.registry.list_packages_needing_new_build().await;
+    let reason = reason_of(&marked.unwrap(), id);
+    assert!(reason.contains("revoked"), "{reason}");
 }

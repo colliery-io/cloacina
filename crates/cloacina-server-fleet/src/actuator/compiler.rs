@@ -43,7 +43,9 @@ use super::builds::{BuildRun, BuildStart, BuildState, FailureKind, LiveBuild};
 use super::kubernetes::AgentResources;
 use super::namespaces::TenantNamespaces;
 use cloacina::cloacina_workflow_plugin::{BuildLimits, BuildPolicy, BuildValues};
-use cloacina::security::{BUILDER_KEY_ENV, BuilderKey, tenant_org_id};
+use cloacina::security::{
+    AUTHOR_TRUST_ENV, AuthorTrust, BUILDER_KEY_ENV, BuilderKey, SecurityConfig, tenant_org_id,
+};
 use cloacina_service_dal::ServiceDal;
 
 /// The name of the compiler `NetworkPolicy` of a tenant. It is also the value
@@ -65,6 +67,10 @@ pub const FETCH_CONTAINER_NAME: &str = "fetch";
 /// The key of the builder key of the tenant in [`COMPILER_SECRET_NAME`]
 /// (CLOACINA-T-1779). An empty value means that the server has no key to give.
 pub const COMPILER_SECRET_BUILDER_KEY: &str = "builder-key";
+/// The key of the author keys of the tenant in [`COMPILER_SECRET_NAME`]
+/// (CLOACINA-T-1781). They are public. They are here so that each Job reads
+/// the value of its own start.
+pub const COMPILER_SECRET_AUTHOR_TRUST: &str = "author-trust";
 /// Where the fetch container mounts the package sources Secrets. Each Secret
 /// gets a folder with its name (CLOACINA-T-1484).
 const PACKAGE_SOURCES_DIR: &str = "/var/cloacina/package-sources";
@@ -141,9 +147,20 @@ const DOCKER_LABEL_TENANT: &str = "cloacina.compiler-tenant";
 pub const DOCKER_LABEL_BUILD_ID: &str = "cloacina.build-id";
 
 // ---------------------------------------------------------------------------
-// The credentials of a build: the role (CLOACINA-T-1063) and the builder key
-// (CLOACINA-T-1779)
+// The credentials of a build: the role (CLOACINA-T-1063), the builder key
+// (CLOACINA-T-1779) and the keys of the authors (CLOACINA-T-1781)
 // ---------------------------------------------------------------------------
+
+/// The keys that a build gets from the server at its start.
+#[derive(Clone)]
+pub struct BuildKeys {
+    /// The key that the build signs with (CLOACINA-T-1779). `None`: the server
+    /// has no `CLOACINA_SECRET_KEK`, so it keeps no key.
+    pub builder: Option<BuilderKey>,
+    /// Whose packages the build takes: the value of [`AUTHOR_TRUST_ENV`]
+    /// (CLOACINA-T-1781). The build role cannot read the trusted keys.
+    pub authors: String,
+}
 
 /// Gives the build role of a tenant a new password. The build side calls it
 /// when it starts a build of a tenant with no live build. It writes the URL
@@ -161,24 +178,36 @@ pub trait BuildCredentials: Send + Sync {
         tenant_id: &str,
     ) -> Result<cloacina::database::BuildCredential, ActuatorError>;
 
-    /// The key that the builds of `tenant_id` sign with (CLOACINA-T-1779).
-    /// `None`: the server has no `CLOACINA_SECRET_KEK`, so it keeps no key.
+    /// The keys for a build of `tenant_id` that starts now.
     ///
     /// # Errors
     ///
-    /// Returns an error when the key does not read, or does not open.
-    async fn builder_key(&self, tenant_id: &str) -> Result<Option<BuilderKey>, ActuatorError>;
+    /// Returns an error when a key does not read, or the builder key does not open.
+    async fn keys(&self, tenant_id: &str) -> Result<BuildKeys, ActuatorError>;
 }
 
 /// [`BuildCredentials`] on the admin database of the server.
 pub struct AdminBuildCredentials {
     admin: cloacina::database::Database,
+    security: SecurityConfig,
 }
 
 impl AdminBuildCredentials {
-    /// Makes the credentials on the admin database `admin`.
-    pub fn new(admin: cloacina::database::Database) -> Self {
-        Self { admin }
+    /// Makes the credentials on the admin database `admin`. `security` says if
+    /// the server requires signatures, and has its verification org.
+    pub fn new(admin: cloacina::database::Database, security: SecurityConfig) -> Self {
+        Self { admin, security }
+    }
+
+    async fn builder_key(&self, tenant_id: &str) -> Result<Option<BuilderKey>, String> {
+        let Some(kek) = crate::package_sources::server_kek() else {
+            return Ok(None);
+        };
+        crate::builder_keys::store(&self.admin)
+            .ensure(tenant_org_id(tenant_id), &kek)
+            .await
+            .map(Some)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -198,15 +227,13 @@ impl BuildCredentials for AdminBuildCredentials {
             })
     }
 
-    async fn builder_key(&self, tenant_id: &str) -> Result<Option<BuilderKey>, ActuatorError> {
-        let Some(kek) = crate::package_sources::server_kek() else {
-            return Ok(None);
-        };
-        crate::builder_keys::store(&self.admin)
-            .ensure(tenant_org_id(tenant_id), &kek)
-            .await
-            .map(Some)
-            .map_err(|e| ActuatorError::Substrate(format!("tenant '{tenant_id}': {e}")))
+    async fn keys(&self, tenant_id: &str) -> Result<BuildKeys, ActuatorError> {
+        let failed = |e: String| ActuatorError::Substrate(format!("tenant '{tenant_id}': {e}"));
+        let trust = AuthorTrust::of_tenant(tenant_id, self.admin.clone(), &self.security);
+        Ok(BuildKeys {
+            builder: self.builder_key(tenant_id).await.map_err(failed)?,
+            authors: trust.to_text().await.map_err(|e| failed(e.to_string()))?,
+        })
     }
 }
 
@@ -395,6 +422,10 @@ pub struct CompilerSettings {
     /// [`super::kubernetes::EXTRA_CA_SECRET_NAME`], and the build pod mounts it.
     /// `None`: neither occurs.
     pub extra_ca_bundle: Option<String>,
+    /// If the builds take only signed packages, and the verification org of the
+    /// server (CLOACINA-T-1781). Not a setting of the builds: the server sets
+    /// it from its own flags.
+    pub security: SecurityConfig,
 }
 
 /// Where the builds keep their caches (`CLOACINA_TENANT_COMPILER_CACHE`).
@@ -738,6 +769,7 @@ impl std::fmt::Debug for CompilerSettings {
             .field("python", &self.python)
             .field("cache", &self.cache)
             .field("extra_ca_bundle", &self.extra_ca_bundle.is_some())
+            .field("security", &self.security)
             .finish()
     }
 }
@@ -779,6 +811,7 @@ impl CompilerSettings {
             },
             cache: BuildCacheSettings::default(),
             extra_ca_bundle: None,
+            security: SecurityConfig::default(),
         }
     }
 
@@ -1806,37 +1839,42 @@ fn server_python_index<'a>(settings: &'a CompilerSettings, tenant_id: &str) -> O
 }
 
 /// The Secret that a running tenant compiler reads. It holds the database URL
-/// of the build role (CLOACINA-T-1063) and the builder key of the tenant
-/// (CLOACINA-T-1779). The Python index URL is in the
+/// of the build role (CLOACINA-T-1063), and the builder key and the author keys
+/// of the tenant ([`BuildKeys`]). The Python index URL is in the
 /// package sources Secret, for the fetch container only (CLOACINA-T-1484).
 /// The empty value here clears the copy that an older server wrote
 /// (CLOACINA-T-1117).
 pub fn compiler_secret_manifest(
     namespace: &str,
     database_url: &str,
-    builder_key: Option<&BuilderKey>,
+    keys: &BuildKeys,
 ) -> serde_json::Value {
     let mut secret = database_secret_manifest(namespace, database_url);
     secret["stringData"][COMPILER_SECRET_INDEX_KEY] = serde_json::json!("");
-    secret["stringData"][COMPILER_SECRET_BUILDER_KEY] =
-        serde_json::json!(builder_key_text(builder_key));
+    secret["stringData"][COMPILER_SECRET_BUILDER_KEY] = serde_json::json!(builder_key_text(keys));
+    secret["stringData"][COMPILER_SECRET_AUTHOR_TRUST] = serde_json::json!(keys.authors);
     secret
 }
 
 /// The value of [`COMPILER_SECRET_BUILDER_KEY`]. With no key it is empty, so
 /// that the Secret loses a key that it had.
-fn builder_key_text(key: Option<&BuilderKey>) -> String {
-    key.map(BuilderKey::to_secret_text).unwrap_or_default()
+fn builder_key_text(keys: &BuildKeys) -> String {
+    keys.builder
+        .as_ref()
+        .map(BuilderKey::to_secret_text)
+        .unwrap_or_default()
 }
 
-/// The patch that gives the Secret the builder key of now, and leaves the
-/// database URL, which the live builds of the tenant use.
-fn builder_key_patch(key: Option<&BuilderKey>) -> serde_json::Value {
-    serde_json::json!({ "stringData": { COMPILER_SECRET_BUILDER_KEY: builder_key_text(key) } })
+/// The patch that gives the Secret the keys of now, and leaves the database
+/// URL, which the live builds of the tenant use.
+fn build_keys_patch(keys: &BuildKeys) -> serde_json::Value {
+    serde_json::json!({ "stringData": {
+        COMPILER_SECRET_BUILDER_KEY: builder_key_text(keys),
+        COMPILER_SECRET_AUTHOR_TRUST: keys.authors,
+    } })
 }
 
-/// The patch that writes an empty value over the database URL, the index URL
-/// and the builder key of the Secret (CLOACINA-T-1105, CLOACINA-T-1117). This is how the
+/// The patch that writes an empty value over each value of the Secret (CLOACINA-T-1105, CLOACINA-T-1117). This is how the
 /// server takes the credentials away when the tenant goes. The server has no
 /// right to delete Secrets. The patch writes each key, and does not leave a
 /// key out. A patch changes a Secret that exists, and makes none.
@@ -1845,6 +1883,7 @@ pub fn empty_database_secret_patch() -> serde_json::Value {
         COMPILER_SECRET_KEY: "",
         COMPILER_SECRET_INDEX_KEY: "",
         COMPILER_SECRET_BUILDER_KEY: "",
+        COMPILER_SECRET_AUTHOR_TRUST: "",
     } })
 }
 
@@ -1897,13 +1936,18 @@ pub fn build_job_manifest(
             "secretKeyRef": { "name": COMPILER_SECRET_NAME, "key": COMPILER_SECRET_KEY }
         }
     })];
-    // CLOACINA-T-1779: the builder key of this tenant, from its own Secret.
-    env.push(serde_json::json!({
-        "name": BUILDER_KEY_ENV,
-        "valueFrom": {
-            "secretKeyRef": { "name": COMPILER_SECRET_NAME, "key": COMPILER_SECRET_BUILDER_KEY }
-        }
-    }));
+    // The builder key (CLOACINA-T-1779) and the author keys (CLOACINA-T-1781)
+    // of this tenant, from its own Secret. The fetch reads the author keys too:
+    // it runs `cargo` and `uv` on the files of the package.
+    for (name, key) in [
+        (BUILDER_KEY_ENV, COMPILER_SECRET_BUILDER_KEY),
+        (AUTHOR_TRUST_ENV, COMPILER_SECRET_AUTHOR_TRUST),
+    ] {
+        env.push(serde_json::json!({
+            "name": name,
+            "valueFrom": { "secretKeyRef": { "name": COMPILER_SECRET_NAME, "key": key } }
+        }));
+    }
     // The Python index URL is not here: the fetch container reads it from the
     // package sources Secret (CLOACINA-T-1484).
     if settings.cache.sccache.is_some() {
@@ -2459,26 +2503,23 @@ impl KubeBuilds {
         if start.new_credential {
             let credential = self.credentials.issue(tenant_id).await?;
             let url = build_role_url(&self.settings.database_url, &credential)?;
-            let key = self.credentials.builder_key(tenant_id).await?;
+            let keys = self.credentials.keys(tenant_id).await?;
             self.ops
                 .apply(
                     KubeKind::Secret,
                     &namespace,
                     COMPILER_SECRET_NAME,
-                    &compiler_secret_manifest(&namespace, &url, key.as_ref()),
+                    &compiler_secret_manifest(&namespace, &url, &keys),
                 )
                 .await?;
             info!(tenant = %tenant_id, namespace = %namespace, role = %credential.role, "builds: new build role password written to its Secret");
         } else {
-            // CLOACINA-T-1779: a changed builder key reaches this build also
-            // while another build of the tenant runs.
-            let key = self.credentials.builder_key(tenant_id).await?;
+            // CLOACINA-T-1779, CLOACINA-T-1781: a changed builder key or author
+            // key reaches this build also while another build of the tenant
+            // runs.
+            let keys = self.credentials.keys(tenant_id).await?;
             self.ops
-                .patch_secret_if_present(
-                    &namespace,
-                    COMPILER_SECRET_NAME,
-                    &builder_key_patch(key.as_ref()),
-                )
+                .patch_secret_if_present(&namespace, COMPILER_SECRET_NAME, &build_keys_patch(&keys))
                 .await?;
         }
         if self.network_policy {
@@ -3092,13 +3133,13 @@ impl DockerBuilds {
     }
 
     /// The container of one build. It connects with `database_url`, the URL of
-    /// the build role, and signs with `builder_key` (CLOACINA-T-1779).
+    /// the build role, and has the keys `keys`.
     pub fn container(
         &self,
         tenant_id: &str,
         run: &BuildRun,
         database_url: &str,
-        builder_key: Option<&BuilderKey>,
+        keys: &BuildKeys,
     ) -> CompilerContainer {
         // The image's own filesystem is used: the hardened paths are volumes
         // of the Kubernetes pod only.
@@ -3109,9 +3150,10 @@ impl DockerBuilds {
         let on_volume = plain.cache.kind == CacheKind::Volume;
         let mut env = vec![format!("DATABASE_URL={database_url}")];
         // In the environment only, as the database URL.
-        if let Some(key) = builder_key {
+        if let Some(key) = &keys.builder {
             env.push(format!("{BUILDER_KEY_ENV}={}", key.to_secret_text()));
         }
+        env.push(format!("{AUTHOR_TRUST_ENV}={}", keys.authors));
         // CLOACINA-T-1117: next to the database URL, in the environment only.
         if let Some(url) = &plain.python.index_url {
             env.push(format!("CLOACINA_COMPILER_PYTHON_INDEX_URL={url}"));
@@ -3231,14 +3273,14 @@ impl DockerBuilds {
                 url
             }
         };
-        let key = self.credentials.builder_key(tenant_id).await?;
+        let keys = self.credentials.keys(tenant_id).await?;
         debug!(
             tenant = %tenant_id,
             "docker actuator ignores the build's resources, hardening and network policy: they \
              have no Docker counterpart here"
         );
         self.ops
-            .start_container(self.container(tenant_id, &start.run, &url, key.as_ref()))
+            .start_container(self.container(tenant_id, &start.run, &url, &keys))
             .await
     }
 

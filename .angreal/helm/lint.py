@@ -241,6 +241,51 @@ def helm_lint():
         "readOnlyRootFilesystem: true",
     ])
 
+    # CLOACINA-T-1781: the chart's compiler signs with the key that the server
+    # keeps, from an init container. Only that container has the server key.
+    def compiler_of(*sets):
+        args = [a for s in ("compiler.enabled=true", *sets) for a in ("--set", s)]
+        return manifest(render(db + args), "Deployment", "cloacina-cloacina-server-compiler")
+
+    kek = (
+        "- name: CLOACINA_SECRET_KEK\n"
+        "              valueFrom:\n"
+        "                secretKeyRef:\n"
+        "                  key: kek\n"
+        "                  name: server-key"
+    )
+    server_key = (
+        "server.extraEnv[0].name=CLOACINA_SECRET_KEK",
+        "server.extraEnv[0].valueFrom.secretKeyRef.name=server-key",
+        "server.extraEnv[0].valueFrom.secretKeyRef.key=kek",
+        "server.extraEnv[1].name=OTHER_SETTING",
+        "server.extraEnv[1].value=other",
+    )
+    doc = compiler_of(*server_key)
+    init, main = doc.split("      containers:\n")
+    expect(init, "builder key, the init container", present=[
+        '- "--tenant"\n            - "public"', kek, "- name: DATABASE_URL",
+    ], absent=["OTHER_SETTING"])
+    expect(main, "builder key, the compiler container", present=[
+        env_entry("CLOACINA_BUILDER_KEY_FILE", "/var/cloacina/builder-key/key"),
+        "- name: builder-key\n              mountPath: /var/cloacina/builder-key\n"
+        "              readOnly: true",
+        "- name: builder-key\n          emptyDir:\n            medium: Memory",
+    ], absent=["CLOACINA_SECRET_KEK", "--require-signatures", "--verification-org-id"])
+    for sets in (("compiler.extraArgs={--tenant-schema,acme}",),
+                 ("compiler.extraArgs={--verbose,--tenant-schema=acme}",)):
+        expect(compiler_of(*sets), "builder key of a tenant",
+                present=['- "--tenant"\n            - "acme"'])
+    expect(compiler_of(*server_key, "compiler.builderKey.existingSecret=own-key"),
+            "builder key of the operator",
+            present=[env_from_secret("CLOACINA_BUILDER_KEY", "own-key", "builder-key")],
+            absent=["initContainers", "CLOACINA_SECRET_KEK", "/var/cloacina/builder-key"])
+    expect(compiler_of("server.requireSignatures=true", "server.verificationOrgId=org"),
+            "the compiler checks the author as the server does", present=[
+                '- "--require-signatures"',
+                '- "--verification-org-id"\n            - "org"',
+            ])
+
     # A cargo build that fetches crates writes to HOME and CARGO_HOME: the
     # rust image's CARGO_HOME is on the read-only root. As the tenant compiler
     # the actuator makes, HOME is the home volume and CARGO_HOME its own

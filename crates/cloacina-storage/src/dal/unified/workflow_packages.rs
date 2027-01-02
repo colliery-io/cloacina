@@ -543,63 +543,6 @@ impl<'a> WorkflowPackagesDAL<'a> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// CLOACINA-T-0780: store (replace) the per-target artifact for
-    /// `(package, version, tenant, target_triple)`. A target-scoped compiler
-    /// calls it. A delete, then an insert, keeps it idempotent across rebuilds.
-    ///
-    /// # Errors
-    ///
-    /// Returns `RegistryError::Database` when it cannot get a database connection, or when a statement of the transaction fails.
-    pub async fn upsert_artifact(
-        &self,
-        package_name: &str,
-        version: &str,
-        tenant_id: Option<&str>,
-        target_triple: &str,
-        content_hash: &str,
-        compiled_data: Vec<u8>,
-    ) -> Result<(), RegistryError> {
-        use crate::database::schema::unified::package_artifacts;
-        use crate::database::universal_types::{
-            UniversalBinary, UniversalTimestamp, UniversalUuid,
-        };
-        let new = crate::dal::unified::models::NewPackageArtifact {
-            id: UniversalUuid::new_v4(),
-            package_name: package_name.to_string(),
-            version: version.to_string(),
-            tenant_id: tenant_id.map(|s| s.to_string()),
-            target_triple: target_triple.to_string(),
-            content_hash: content_hash.to_string(),
-            compiled_data: UniversalBinary::new(compiled_data),
-            created_at: UniversalTimestamp::now(),
-        };
-        let (pn, ver, tt) = (
-            package_name.to_string(),
-            version.to_string(),
-            target_triple.to_string(),
-        );
-        let tid = tenant_id.map(|s| s.to_string());
-        crate::interact_on_backend!(self.dal, |conn| {
-            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
-                let mut del = diesel::delete(package_artifacts::table)
-                    .filter(package_artifacts::package_name.eq(&pn))
-                    .filter(package_artifacts::version.eq(&ver))
-                    .filter(package_artifacts::target_triple.eq(&tt))
-                    .into_boxed();
-                del = match &tid {
-                    Some(t) => del.filter(package_artifacts::tenant_id.eq(t.clone())),
-                    None => del.filter(package_artifacts::tenant_id.is_null()),
-                };
-                del.execute(conn)?;
-                diesel::insert_into(package_artifacts::table)
-                    .values(&new)
-                    .execute(conn)?;
-                Ok(())
-            })
-        })
-        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
-    }
-
     /// CLOACINA-T-1073: make the vendored sets of a Python package version be
     /// exactly `sets` (platform, digest, archive). Each platform gets one row,
     /// under the key `python-vendor:<platform>`. The function removes the rows
@@ -756,7 +699,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// provider. The reconciler unpacks it into a `providers/` tree at load.
     /// `runtime` is the provider runtime, and `target_triple` is `None` for the
     /// primary row. A delete and an insert run in one transaction, as in
-    /// [`Self::upsert_artifact`]. Thus a rebuild replaces the previous row for
+    /// the store of a per-target build. Thus a rebuild replaces the previous row for
     /// the same package, tenant, provider and target (CLOACINA-T-0908).
     ///
     /// # Errors
@@ -988,7 +931,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// A `--build-target` compiler scans this set and fills it. `name_filter`
     /// limits the scan to one package, to keep the emulated demo build cheap.
     /// Returns (id, name, version), so the caller can call `execute_build(id)`
-    /// and then `upsert_artifact`.
+    /// and then the store of the build.
     ///
     /// # Errors
     ///

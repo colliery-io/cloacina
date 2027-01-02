@@ -183,7 +183,9 @@ server:
   # -- Address the API listens on.
   bind: "0.0.0.0:8080"
   # -- When true, `cloacina-server` rejects a package that is unsigned, or
-  # signed by a key that neither its tenant nor the server-wide org trusts.
+  # signed by a key that neither its tenant nor the server-wide org trusts. The
+  # server then does not start without `CLOACINA_SECRET_KEK` in `extraEnv`: it
+  # keeps the keys that sign the builds with it (CLOACINA-T-1781).
   requireSignatures: false
   # -- Server-wide trusted org UUID (optional). A key in it is trusted for
   # every tenant; with none, each tenant trusts only its own keys.
@@ -230,6 +232,11 @@ server:
   #   extraEnv:
   #     - name: RUST_LOG
   #       value: info,cloacina=debug
+  #     - name: CLOACINA_SECRET_KEK
+  #       valueFrom:
+  #         secretKeyRef:
+  #           name: cloacina-server-key
+  #           key: kek
   # -- Extra environment variables merged into the container's env list.
   # Rendered after the chart's own variables: an entry with the same name
   # takes the place of the chart's value.
@@ -974,10 +981,17 @@ compiler:
     - "--cargo-flags-replace=--release"
     - "--cargo-flags-replace=--lib"
     - "--cargo-flags-replace=--locked"
-  # -- Extra environment variables of the compiler container. Set
-  # `CLOACINA_BUILDER_KEY` from a Secret here to give the compiler a fixed
-  # builder key. Without it, the compiler makes a new key at each start of the
-  # pod, because its home is an emptyDir (CLOACINA-T-1779).
+  builderKey:
+    # -- A Secret with the builder key that the compiler signs its builds with:
+    # 32 bytes as base64. Empty: the compiler uses the key that the server keeps
+    # for the tenant, and the server needs `CLOACINA_SECRET_KEK` in
+    # `server.extraEnv`. Without that, the builds have no signature, and the
+    # compiler does not start with `server.requireSignatures` (CLOACINA-T-1781).
+    existingSecret: ""
+    # -- The key in `existingSecret` that holds the builder key.
+    key: builder-key
+  # -- Extra environment variables of the compiler container. Never set
+  # `CLOACINA_SECRET_KEK` here: the code of a package can read it.
   extraEnv: []
   # Python packages (CLOACINA-T-1073). A package that is published with a
   # requirements.lock and no vendor/ folder gets its dependencies from the

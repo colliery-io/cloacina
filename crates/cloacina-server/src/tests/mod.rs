@@ -4396,17 +4396,22 @@ async fn agent_artifact_header_names_the_builds_target() {
 
     // A per-target build of a third target.
     let per_target_digest = format!("{}-{}", t.pkg_a.digest, other_target);
-    cloacina::dal::DAL::new(db_a.clone())
-        .workflow_packages()
-        .upsert_artifact(
-            &t.pkg_a.package_name,
-            "1.0.0",
-            None,
-            other_target,
-            &per_target_digest,
-            b"per-target-library".to_vec(),
-        )
+    let sql = format!(
+        "INSERT INTO package_artifacts \
+         (id, package_name, version, target_triple, content_hash, compiled_data, created_at) \
+         VALUES (gen_random_uuid(), '{name}', '1.0.0', '{other_target}', '{per_target_digest}', \
+         'per-target-library', now());",
+        name = t.pkg_a.package_name,
+    );
+    db_a.get_postgres_connection()
         .await
+        .expect("connection")
+        .interact(move |conn| {
+            use diesel::connection::SimpleConnection;
+            conn.batch_execute(&sql)
+        })
+        .await
+        .expect("interact")
         .expect("seed per-target artifact");
     let (status, target) = artifact_target_header(&t.state, &t.key_a, &per_target_digest).await;
     assert_eq!(status, StatusCode::OK);

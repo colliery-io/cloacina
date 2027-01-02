@@ -32,7 +32,7 @@ from harness.fixtures import stage_fixture
 from harness.fleet_stack import FleetStack
 from harness.markers import marker_records
 from harness.output import print_final_success, print_section_header
-from harness.signing import make_key
+from harness.signing import make_key, server_key_env
 from harness.waits import wait_for
 
 test = angreal.command_group(
@@ -78,7 +78,8 @@ def _alive(pid: int) -> bool:
 def signed_revoke():
     print_section_header("package signing revoke e2e")
     with FleetStack(
-        "signed-revoke-e2e", 18079, 18999, server_env={"CLOACINA_REQUIRE_SIGNATURES": "true"}
+        "signed-revoke-e2e", 18079, 18999,
+        server_env={**server_key_env(), "CLOACINA_REQUIRE_SIGNATURES": "true"},
     ) as stack:
         marker = stack.home / "long-task-marker.txt"
         key, public = make_key(stack.home, "trusted-key")

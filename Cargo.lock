@@ -911,6 +911,7 @@ dependencies = [
  "cloacina-build",
  "cloacina-python",
  "cloacina-workflow-plugin",
+ "fidius-catalog",
  "fidius-core",
  "hex",
  "metrics",

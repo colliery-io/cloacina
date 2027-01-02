@@ -16,6 +16,8 @@
 
 //! The unit tests of `compiler`.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use super::*;
 use crate::actuator::kubernetes::tenant_namespace;
 use crate::actuator::namespaces::DEFAULT_NAMESPACE_PREFIX;
@@ -192,6 +194,13 @@ struct FakeCredentials {
     issued: Mutex<Vec<String>>,
     /// The builder keys (CLOACINA-T-1779). A tenant that is not here has none.
     builder_keys: Mutex<std::collections::HashMap<String, BuilderKey>>,
+    /// The changes of the author keys.
+    authors: AtomicU32,
+}
+
+/// The author keys of `tenant` after `changes` changes.
+fn authors_of(tenant: &str, changes: u32) -> String {
+    format!("authors of {tenant}, {changes}")
 }
 
 impl FakeCredentials {
@@ -221,8 +230,11 @@ impl BuildCredentials for FakeCredentials {
         })
     }
 
-    async fn builder_key(&self, tenant_id: &str) -> Result<Option<BuilderKey>, ActuatorError> {
-        Ok(self.builder_keys.lock().unwrap().get(tenant_id).cloned())
+    async fn keys(&self, tenant_id: &str) -> Result<BuildKeys, ActuatorError> {
+        Ok(BuildKeys {
+            builder: self.builder_keys.lock().unwrap().get(tenant_id).cloned(),
+            authors: authors_of(tenant_id, self.authors.load(Ordering::SeqCst)),
+        })
     }
 }
 
@@ -858,7 +870,14 @@ fn the_server_python_index_is_in_no_job_and_no_compiler_secret() {
         assert!(!m.to_string().contains("idx-pw"));
     }
     assert!(!format!("{s:?}").contains("idx-pw"));
-    let secret = compiler_secret_manifest("cloacina-tenant-public", URL, None);
+    let secret = compiler_secret_manifest(
+        "cloacina-tenant-public",
+        URL,
+        &BuildKeys {
+            builder: None,
+            authors: String::new(),
+        },
+    );
     assert_eq!(secret["stringData"][COMPILER_SECRET_INDEX_KEY], "");
     assert!(!secret.to_string().contains("idx-pw"));
 }
@@ -946,7 +965,7 @@ fn assert_build_container_has_no_sources(build: &serde_json::Value, sources: &[&
     }
 }
 
-// -- the builder key (CLOACINA-T-1779) --------------------------------------
+// -- the builder key (CLOACINA-T-1779) and the author keys (CLOACINA-T-1781) --
 
 /// The Secret in the namespace of a tenant holds the key of that tenant only.
 /// The Job names the Secret: no key is in the Job, and the fetch container
@@ -996,11 +1015,37 @@ async fn a_build_job_gets_the_builder_key_of_its_own_tenant_only() {
     }
 }
 
-/// A build that starts next to a live build of the tenant gets the key of now,
+/// The fetch runs `cargo` and `uv` on the files of the package, so it gets the
+/// author keys too. Each tenant gets its own.
+#[tokio::test]
+async fn the_fetch_and_the_build_get_the_author_keys_of_the_tenant() {
+    let ops = Arc::new(FakeKube::default());
+    let b = builds_with(ops.clone(), settings(), Arc::default());
+    b.start(&start("acme", package(), true)).await.unwrap();
+
+    let applied = ops.applied.lock().unwrap().clone();
+    let secret = applied.iter().find(|a| a.2 == COMPILER_SECRET_NAME);
+    assert_eq!(
+        secret.unwrap().3["stringData"][COMPILER_SECRET_AUTHOR_TRUST],
+        authors_of("acme", 0)
+    );
+    let job = ops.created.lock().unwrap()[0].clone();
+    let pod = &job["spec"]["template"]["spec"];
+    for container in [&pod["initContainers"][0], &pod["containers"][0]] {
+        let env = container["env"].as_array().unwrap();
+        let trust = env.iter().find(|e| e["name"] == AUTHOR_TRUST_ENV).unwrap();
+        assert_eq!(
+            trust["valueFrom"]["secretKeyRef"],
+            serde_json::json!({ "name": COMPILER_SECRET_NAME, "key": COMPILER_SECRET_AUTHOR_TRUST })
+        );
+    }
+}
+
+/// A build that starts next to a live build of the tenant gets the keys of now,
 /// and the live build keeps its database URL. A server that has no key clears
 /// the one in the Secret.
 #[tokio::test]
-async fn a_changed_builder_key_reaches_the_next_build() {
+async fn changed_keys_reach_the_next_build() {
     let ops = Arc::new(FakeKube::default());
     let credentials = Arc::new(FakeCredentials::default());
     credentials.new_builder_key("acme");
@@ -1009,11 +1054,15 @@ async fn a_changed_builder_key_reaches_the_next_build() {
     let url = ops.secret.lock().unwrap().clone();
 
     let new = credentials.new_builder_key("acme");
+    credentials.authors.fetch_add(1, Ordering::SeqCst);
     b.start(&start("acme", package(), false)).await.unwrap();
     let last = || ops.patches.lock().unwrap().last().cloned().unwrap();
     assert_eq!(
         last(),
-        serde_json::json!({ "stringData": { COMPILER_SECRET_BUILDER_KEY: new } })
+        serde_json::json!({ "stringData": {
+            COMPILER_SECRET_BUILDER_KEY: new,
+            COMPILER_SECRET_AUTHOR_TRUST: authors_of("acme", 1),
+        } })
     );
 
     credentials.builder_keys.lock().unwrap().clear();
@@ -1025,7 +1074,7 @@ async fn a_changed_builder_key_reaches_the_next_build() {
 /// On Docker, the container of a build has the key of its tenant in its
 /// environment and not in its arguments.
 #[tokio::test]
-async fn a_build_container_gets_the_builder_key_of_its_own_tenant_only() {
+async fn a_build_container_gets_the_keys_of_its_own_tenant_only() {
     let ops = Arc::new(FakeDocker::default());
     let (d, credentials) = docker(ops.clone(), settings());
     let keys = [
@@ -1044,6 +1093,9 @@ async fn a_build_container_gets_the_builder_key_of_its_own_tenant_only() {
             .filter_map(|e| e.strip_prefix(&format!("{BUILDER_KEY_ENV}=")))
             .collect();
         assert_eq!(given, own.iter().map(String::as_str).collect::<Vec<_>>());
+        let authors = authors_of(&container.tenant_id, 0);
+        let trust = format!("{AUTHOR_TRUST_ENV}={authors}");
+        assert_eq!(container.env.iter().filter(|e| **e == trust).count(), 1);
         for key in keys.iter().flatten() {
             assert!(!container.args.iter().any(|a| a.contains(key.as_str())));
         }
@@ -1496,8 +1548,8 @@ async fn a_failed_password_issue_starts_nothing() {
             Err(ActuatorError::Substrate("no admin".to_string()))
         }
 
-        async fn builder_key(&self, _tenant_id: &str) -> Result<Option<BuilderKey>, ActuatorError> {
-            Ok(None)
+        async fn keys(&self, _tenant_id: &str) -> Result<BuildKeys, ActuatorError> {
+            unreachable!("the password comes first")
         }
     }
     let ops = Arc::new(FakeKube::default());
@@ -1993,6 +2045,7 @@ async fn a_removed_tenant_loses_its_jobs_policy_claim_and_database_url() {
     assert_eq!(patch["stringData"][COMPILER_SECRET_KEY], "");
     assert_eq!(patch["stringData"][COMPILER_SECRET_INDEX_KEY], "");
     assert_eq!(patch["stringData"][COMPILER_SECRET_BUILDER_KEY], "");
+    assert_eq!(patch["stringData"][COMPILER_SECRET_AUTHOR_TRUST], "");
     assert!(!patch.to_string().contains("idx-pw"));
     assert_eq!(ops.secret.lock().unwrap().as_deref(), Some(""));
 

@@ -212,14 +212,14 @@ impl DefaultRunner {
         let reconciler_config = self.config.reconciler_config();
 
         // An upload to the registry of the runner counts the same keys as a load.
-        let author_trust = crate::security::AuthorTrust {
-            org_ids: reconciler_config.signature_org_ids(),
-            database: reconciler_config
+        let author_trust = crate::security::AuthorTrust::of_database(
+            reconciler_config.signature_org_ids(),
+            reconciler_config
                 .signature_trust_database
                 .clone()
                 .unwrap_or_else(|| self.database.clone()),
-            required: reconciler_config.require_signatures,
-        };
+            reconciler_config.require_signatures,
+        );
 
         // CLOACINA-T-1748: the cancel after a revoke tells the executor.
         let dispatcher = self.scheduler.dispatcher();

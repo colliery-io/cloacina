@@ -20,7 +20,7 @@
 //! Exercises the binary as an operator would: spawn it with the flag
 //! combinations and assert on stderr. `--require-signatures` starts with or
 //! without `--verification-org-id`: with none, each tenant trusts only its
-//! own keys.
+//! own keys. It does not start without the server key.
 
 use std::process::Command;
 use std::time::Duration;
@@ -29,6 +29,41 @@ const SERVER_BIN: &str = env!("CARGO_BIN_EXE_cloacina-server");
 
 /// The message of the start check this server had before CLOACINA-A-0018.
 const OLD_REFUSAL: &str = "--require-signatures requires --verification-org-id";
+
+/// A server key for the tests: 32 bytes as hex.
+const SERVER_KEY: &str = "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f";
+
+/// CLOACINA-T-1781: with required signatures and no valid server key, the
+/// server stops before it connects, and the error says what to set.
+#[test]
+fn require_signatures_without_the_server_key_stops_the_start() {
+    for key in [None, Some("not-a-key")] {
+        let mut command = Command::new(SERVER_BIN);
+        command
+            .args([
+                "--database-url",
+                "postgres://nobody:nobody@127.0.0.1:1/nonexistent",
+                "--bind",
+                "127.0.0.1:0",
+            ])
+            .env("CLOACINA_REQUIRE_SIGNATURES", "true")
+            .env_remove("CLOACINA_SECRET_KEK");
+        if let Some(key) = key {
+            command.env("CLOACINA_SECRET_KEK", key);
+        }
+        let output = command.output().expect("failed to run cloacina-server");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        for text in [
+            "--require-signatures",
+            "CLOACINA_SECRET_KEK",
+            "openssl rand -base64 32",
+        ] {
+            assert!(stderr.contains(text), "no {text}; stderr:\n{stderr}");
+        }
+        assert!(!stderr.contains("not-a-key"), "{stderr}");
+    }
+}
 
 /// `cloacina-server --require-signatures` without `--verification-org-id` is
 /// a valid posture (CLOACINA-A-0018): the server does not refuse the flags.
@@ -46,6 +81,7 @@ fn require_signatures_without_org_id_is_not_refused() {
         // Avoid env bleed-through in case the developer's shell has
         // CLOACINA_VERIFICATION_ORG_ID set.
         .env_remove("CLOACINA_VERIFICATION_ORG_ID")
+        .env("CLOACINA_SECRET_KEK", SERVER_KEY)
         .env_remove("DATABASE_URL")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -80,6 +116,7 @@ fn require_signatures_with_env_var_is_not_refused() {
             "127.0.0.1:0",
         ])
         .env("CLOACINA_VERIFICATION_ORG_ID", &env_uuid)
+        .env("CLOACINA_SECRET_KEK", SERVER_KEY)
         .env_remove("DATABASE_URL")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

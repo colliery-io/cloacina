@@ -224,3 +224,50 @@ true
 tenants.yaml
 {{- end -}}
 {{- end -}}
+
+{{/*
+The env entries of the database URL, for each container that reads it. The
+password of bundled Postgres comes from the Secret of the subchart
+(CLOACINA-T-1069); Kubernetes puts it in the URL.
+*/}}
+{{- define "cloacina-server.databaseUrlEnv" -}}
+{{- if .Values.postgresql.enabled }}
+- name: CLOACINA_BUNDLED_DB_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Release.Name }}-postgresql
+      key: POSTGRES_PASSWORD
+- name: DATABASE_URL
+  value: "postgres://{{ .Values.postgresql.auth.username }}:$(CLOACINA_BUNDLED_DB_PASSWORD)@{{ .Release.Name }}-postgresql:5432/{{ .Values.postgresql.auth.database }}"
+{{- else if .Values.databaseUrlSecretRef.name }}
+- name: DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.databaseUrlSecretRef.name }}
+      key: {{ .Values.databaseUrlSecretRef.key }}
+{{- else }}
+- name: DATABASE_URL
+  value: {{ .Values.database.url | quote }}
+{{- end }}
+{{- end -}}
+
+{{/*
+The tenant of the chart's compiler: `--tenant-schema` in `compiler.extraArgs`,
+else `public` (CLOACINA-T-1781).
+*/}}
+{{- define "cloacina-server.compilerTenant" -}}
+{{- $tenant := "public" -}}
+{{- $next := false -}}
+{{- range .Values.compiler.extraArgs -}}
+{{- $arg := toString . -}}
+{{- if $next -}}
+{{- $tenant = $arg -}}
+{{- $next = false -}}
+{{- else if eq $arg "--tenant-schema" -}}
+{{- $next = true -}}
+{{- else if hasPrefix "--tenant-schema=" $arg -}}
+{{- $tenant = trimPrefix "--tenant-schema=" $arg -}}
+{{- end -}}
+{{- end -}}
+{{- $tenant -}}
+{{- end -}}

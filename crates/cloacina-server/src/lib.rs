@@ -546,6 +546,17 @@ pub struct ServerRunConfig {
     pub database_wait_timeout: std::time::Duration,
 }
 
+impl ServerRunConfig {
+    /// Which packages the server accepts.
+    pub(crate) fn security(&self) -> SecurityConfig {
+        SecurityConfig {
+            require_signatures: self.require_signatures,
+            verification_org_id: self.verification_org_id.map(cloacina::UniversalUuid::from),
+            ..SecurityConfig::default()
+        }
+    }
+}
+
 /// Runs the API server until a signal tells it to stop.
 ///
 /// It runs one function of the `boot` module for each start phase, in this order:
