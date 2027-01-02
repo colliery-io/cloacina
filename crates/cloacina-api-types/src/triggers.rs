@@ -191,6 +191,10 @@ pub struct FiredExecution {
     pub workflow_name: String,
     /// The UUID of the execution that the fire started.
     pub execution_id: String,
+    /// The sentence when the priority limit of the tenant holds the execution
+    /// (CLOACINA-T-1813). An older server does not send the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority_notice: Option<String>,
 }
 
 /// One row in `recent_executions` of the trigger detail response.

@@ -3180,6 +3180,11 @@ export interface components {
         FiredExecution: {
             /** @description The UUID of the execution that the fire started. */
             execution_id: string;
+            /**
+             * @description The sentence when the priority limit of the tenant holds the execution
+             *     (CLOACINA-T-1813). An older server does not send the field.
+             */
+            priority_notice?: string | null;
             /** @description The name of the workflow that the fire started. */
             workflow_name: string;
         };

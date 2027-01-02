@@ -578,7 +578,18 @@ pub async fn fire_trigger(
             }
         }
         match start_fired(&tenant_runner, workflow_name, context).await {
-            Ok(execution_id) => {
+            Ok((execution_id, priority)) => {
+                let priority_notice =
+                    crate::priority_authority::run_notice(&state.database, &tenant_id, priority)
+                        .await;
+                if let Some(notice) = &priority_notice {
+                    warn!(
+                        tenant = %tenant_id,
+                        trigger = %name,
+                        workflow = %workflow_name,
+                        "priority lowered: {notice}"
+                    );
+                }
                 // Mark the run as a manual operator intervention (CLOACINA-T-0776).
                 if let Ok(db) = state
                     .tenant_databases
@@ -593,6 +604,7 @@ pub async fn fire_trigger(
                 executions.push(FiredExecution {
                     workflow_name: workflow_name.clone(),
                     execution_id: execution_id.to_string(),
+                    priority_notice,
                 });
             }
             Err(refused) => {
@@ -609,10 +621,18 @@ pub async fn fire_trigger(
         return nothing_started(&name, &paused, &not_started).into_response();
     }
     let ids: Vec<&str> = executions.iter().map(|e| e.execution_id.as_str()).collect();
+    let mut detail = serde_json::json!({ "execution_ids": ids });
+    let notices: serde_json::Map<String, serde_json::Value> = executions
+        .iter()
+        .filter_map(|e| Some((e.workflow_name.clone(), e.priority_notice.clone()?.into())))
+        .collect();
+    if !notices.is_empty() {
+        detail["priority_lowered"] = true.into();
+        detail["priority_notices"] = notices.into();
+    }
     audit_record::note(
         Some(&tenant_id),
-        AuditEvent::ok(audit_record::actions::TRIGGER_FIRE, name.as_str())
-            .detail(serde_json::json!({ "execution_ids": ids })),
+        AuditEvent::ok(audit_record::actions::TRIGGER_FIRE, name.as_str()).detail(detail),
     );
     Json(FireTriggerResponse {
         tenant_id,
@@ -626,13 +646,13 @@ pub async fn fire_trigger(
 }
 
 /// Starts the run of one workflow of a fire by hand, and gives the id of its
-/// execution. The error names the workflow and the reason, with the code that
+/// execution and its priority. The error names the workflow and the reason, with the code that
 /// the execute route has for it (CLOACINA-T-1721).
 async fn start_fired(
     runner: &cloacina::DefaultRunner,
     workflow_name: &str,
     context: cloacina::Context<serde_json::Value>,
-) -> Result<uuid::Uuid, NotStartedWorkflow> {
+) -> Result<(uuid::Uuid, cloacina_api_types::PriorityGrant), NotStartedWorkflow> {
     let refused = |code: &str, error: String| NotStartedWorkflow {
         workflow_name: workflow_name.to_string(),
         code: code.to_string(),
@@ -649,8 +669,12 @@ async fn start_fired(
     if !crate::package_load::workflow_loaded(runner, workflow_name).await {
         return Err(not_loaded());
     }
-    match runner.execute_async(workflow_name, context).await {
-        Ok(execution) => Ok(execution.execution_id),
+    let priority = cloacina::execution_planner::RunPriority::default();
+    match runner
+        .execute_async_with_priority(workflow_name, context, priority)
+        .await
+    {
+        Ok((execution, priority)) => Ok((execution.execution_id, priority)),
         // Unloaded since the check.
         Err(WorkflowExecutionError::WorkflowNotFound { .. }) => Err(not_loaded()),
         Err(e) => Err(refused(START_FAILED, e.to_string())),

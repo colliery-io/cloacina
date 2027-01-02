@@ -225,6 +225,18 @@ async fn the_limit_of_the_tenant_holds_a_run_and_the_server_says_so() {
     let declared = run(serde_json::Value::Null).await;
     let again = run(serde_json::Value::Null).await;
     let worse = run(json!(9)).await;
+    let trigger = format!("{package}_trigger");
+    dal(&state)
+        .schedule()
+        .create(cloacina::models::schedule::NewSchedule::trigger(
+            &trigger,
+            &package,
+            std::time::Duration::from_secs(3600),
+        ))
+        .await
+        .expect("trigger");
+    let fire_uri = format!("/v1/tenants/public/triggers/{trigger}/fire");
+    let fired = send(&state, &platform, "POST", &fire_uri, Some(json!({}))).await;
     let held = held_runs("public") - before;
     // An assertion below can fail: first remove the limit for the other tests.
     dal(&state)
@@ -241,7 +253,21 @@ async fn the_limit_of_the_tenant_holds_a_run_and_the_server_says_so() {
     }
     assert_eq!(worse.1["priority"], json!({ "asked": 9, "given": 9 }));
     assert!(worse.1["priority_notice"].is_null(), "{}", worse.1);
-    assert_eq!(held, 3, "each held run counts");
+    assert_eq!(held, 4, "each held run counts");
+    assert_eq!(fired.0, StatusCode::OK, "{}", fired.1);
+    let notice = &fired.1["executions"][0]["priority_notice"];
+    assert!(
+        notice
+            .as_str()
+            .is_some_and(|n| n.contains("tenant 'public'"))
+    );
+    let fires = audit_rows(&state, &platform, "public", "trigger.fire").await;
+    let row = fires
+        .iter()
+        .find(|r| r["target"] == trigger.as_str())
+        .expect("the row of the fire");
+    assert_eq!(row["detail"]["priority_lowered"], true, "{row}");
+    assert_eq!(&row["detail"]["priority_notices"][&package], notice);
 
     let runs = audit_rows(&state, &platform, "public", "workflow.run").await;
     let row = runs
@@ -287,6 +313,11 @@ async fn an_instance_shows_the_limit_of_its_tenant() {
     assert_eq!(body["priority"], json!({ "asked": 1, "given": 6 }));
     let notice = body["priority_notice"].as_str().expect("a notice");
     assert!(notice.contains(&format!("tenant '{tenant}'")), "{notice}");
+    let rows = audit_rows(&state, &admin, &tenant, "instance.create").await;
+    assert_eq!(
+        rows[0]["detail"]["priority_notice"],
+        body["priority_notice"]
+    );
 }
 
 /// Migration 121 on a schema with the settings that 0.15.0 wrote: each tenant

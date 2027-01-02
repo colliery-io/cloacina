@@ -51,8 +51,8 @@ The route of each action is in [Authorization](../../../../reference/authorizati
 | `workflow.run` | workflow name | `execution_id`, `priority_asked`, `priority_given`; when the server held the priority, `priority_lowered` and `priority_notice` |
 | `trigger.pause` | name as given | `schedule_id` |
 | `trigger.resume` | name as given | `schedule_id` |
-| `trigger.fire` | trigger name | `execution_ids` |
-| `instance.create` | instance name | `workflow`, `schedule_id`; with a priority, `priority_asked`, `priority_given`, and `priority_lowered` when it was held |
+| `trigger.fire` | trigger name | `execution_ids`; when the limit of the tenant held an execution, `priority_lowered`, and `priority_notices` with the sentence for each workflow |
+| `instance.create` | instance name | `workflow`, `schedule_id`; with a priority, `priority_asked`, `priority_given`, and `priority_lowered` and `priority_notice` when it was held |
 | `instance.delete` | instance name | `workflow` |
 | `backfill.create` | backfill id | `workflow`, `start`, `end`, `intervals`; with a priority, as `instance.create` |
 | `backfill.cancel` | backfill id | `workflow`, `was_enabled`, `remaining` |

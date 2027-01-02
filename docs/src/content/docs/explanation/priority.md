@@ -64,7 +64,7 @@ The limit holds all the work of the tenant at the start of each run: a run
 that a person starts, a run of a schedule, and the priorities that a package
 declares for its workflow and its tasks. With the limit 4, a run that asks for
 2 runs at 4, and a run that asks for 7 runs at 7. The limit of the person
-below applies too, and the stricter of the two wins.
+below applies too. The stricter of the two limits applies.
 
 ## Who may set which priority
 

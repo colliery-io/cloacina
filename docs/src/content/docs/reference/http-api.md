@@ -566,7 +566,9 @@ The execute route, an instance and a backfill take `priority`, 0 (the highest)
 to 10. Two limits apply: the limit of the caller, and the
 [limit of the tenant](#the-priority-limit-of-a-tenant). The server does not
 refuse a priority above a limit. It gives the run the stricter limit, and says
-so in `priority` (`{asked, given}`) and `priority_notice`.
+so in `priority` (`{asked, given}`) and `priority_notice`. A fire of a trigger
+by hand asks for no priority. Its answer has `priority_notice` on each execution
+that the limit of the tenant holds.
 
 ### Cancel semantics
 

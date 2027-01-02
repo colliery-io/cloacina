@@ -221,6 +221,7 @@ refusal too.
 | `cloacinactl tenant create`, `POST /v1/tenants` | the file declares the name |
 | `cloacinactl tenant delete`, `DELETE /v1/tenants/{schema_name}` | the file declares the tenant |
 | The agent limit, `POST` and `DELETE /v1/tenants/{tenant_id}/limits` | the file declares the tenant |
+| `cloacinactl tenant priority-limit set` and `clear`, `PUT` and `DELETE /v1/tenants/{tenant_id}/limits/priority` | the file declares the tenant |
 | The settings, `PATCH /v1/tenants/{tenant_id}/settings` | the file declares the tenant |
 | `cloacinactl tenant pool set`, `PUT .../pools/{pool}` | the file declares the pool, or the file declares the tenant and the pool is new |
 | `cloacinactl tenant pool delete`, `DELETE .../pools/{pool}` | the file declares the pool |

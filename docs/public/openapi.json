@@ -12093,6 +12093,13 @@
             "type": "string",
             "description": "The UUID of the execution that the fire started."
           },
+          "priority_notice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The sentence when the priority limit of the tenant holds the execution\n(CLOACINA-T-1813). An older server does not send the field."
+          },
           "workflow_name": {
             "type": "string",
             "description": "The name of the workflow that the fire started."

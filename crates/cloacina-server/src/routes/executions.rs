@@ -451,14 +451,10 @@ async fn scheduled(
     // and the audit record, and in the answer.
     // CLOACINA-T-1813: so is a run that the limit of the tenant holds, also
     // one that asks for nothing and gets less than its workflow declares.
-    let tenant_notice = if priority.is_held() {
-        let limit =
-            crate::priority_authority::tenant_limit_to_show(&state.database, &tenant_id).await;
-        crate::priority_authority::tenant_notice(&tenant_id, priority, limit)
-    } else {
-        None
-    };
-    let priority_notice = tenant_notice.or_else(|| asked.and_then(|_| priority.notice()));
+    let priority_notice =
+        crate::priority_authority::run_notice(&state.database, &tenant_id, priority)
+            .await
+            .or_else(|| asked.and_then(|_| priority.notice()));
     if let Some(notice) = &priority_notice {
         warn!(
             tenant = %tenant_id,

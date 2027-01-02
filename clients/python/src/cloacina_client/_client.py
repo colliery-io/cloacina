@@ -55,19 +55,16 @@ from ._generated.api.executions import (
 )
 from ._generated.api.fleet import (
     clear_tenant_limit,
-    clear_tenant_priority_limit,
     delete_pool,
     deprovision,
     get_fleet,
     get_pool,
     get_tenant_limit,
-    get_tenant_priority_limit,
     list_agents,
     list_pools,
     provision,
     put_pool,
     set_tenant_limit,
-    set_tenant_priority_limit,
 )
 from ._generated.api.graphs import (
     fire_reactor,
@@ -105,14 +102,17 @@ from ._generated.api.secrets import (
     rotate_secret,
 )
 from ._generated.api.tenants import (
+    clear_tenant_priority_limit,
     create_tenant,
     delete_package_source,
-    get_tenants_file,
+    get_tenant_priority_limit,
     get_tenant_settings,
+    get_tenants_file,
     list_package_sources,
     list_tenants,
     remove_tenant,
     set_package_source,
+    set_tenant_priority_limit,
     update_tenant_settings,
 )
 from ._generated.api.triggers import (

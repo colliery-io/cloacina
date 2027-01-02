@@ -142,6 +142,19 @@ pub fn tenant_notice(tenant: &str, grant: PriorityGrant, tenant_limit: u8) -> Op
     })
 }
 
+/// [`tenant_notice`] for a run that just started, with the limit of its tenant
+/// as it is now.
+pub async fn run_notice(
+    admin: &cloacina::Database,
+    tenant: &str,
+    grant: PriorityGrant,
+) -> Option<String> {
+    if !grant.is_held() {
+        return None;
+    }
+    tenant_notice(tenant, grant, tenant_limit_to_show(admin, tenant).await)
+}
+
 /// The highest priority that the code of a package with no record of its
 /// publisher can set: the default of the role that can publish.
 pub fn declared_priority_limit() -> Option<u8> {
@@ -406,7 +419,13 @@ impl PriorityAuthority for PublisherLimit {
             match tenant_limit(&lookup.admin, &self.tenant).await {
                 Ok(limit) => self.last_tenant_limit.store(limit, Ordering::Relaxed),
                 Err(e) => {
-                    warn!(tenant = %self.tenant, error = %e, "priority: the limit of the tenant was not read; the last one applies");
+                    warn!(
+                        tenant = %self.tenant,
+                        limit = self.last_tenant_limit.load(Ordering::Relaxed),
+                        error = %e,
+                        "priority: the limit of the tenant was not read; the last one that this \
+                         server read applies, and it is 0 (no limit) before the first read"
+                    );
                 }
             }
         }
