@@ -82,6 +82,9 @@ at the end of the pass, when the reactor is there.
 
 So the order of two uploads that one pass gets has no effect.
 
+A reactor that starts in a pass fires after the end of that pass. So, after a
+restart, the graphs of all the packages get the saved events of the reactor.
+
 ## Unload
 
 Unload goes the other way: the workflow, graphs with no trigger, the graph

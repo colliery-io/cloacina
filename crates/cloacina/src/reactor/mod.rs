@@ -26,6 +26,8 @@
 //! - [`host`]: reactors that run outside this process.
 //! - [`ownership`], [`lock_key`] and [`routing`]: the replica that owns a
 //!   reactor, and how events get to it.
+//! - [`start_hold`]: the wait for the graphs of other packages before the
+//!   first fire.
 //! - [`state_store`] and [`limits`]: where a reactor keeps its state, and its
 //!   size limits.
 //! - [`metrics_relay`] and [`report`]: the metrics and the reports of a
@@ -44,6 +46,7 @@ pub mod ownership;
 pub mod report;
 pub mod routing;
 pub mod runtime;
+pub mod start_hold;
 pub mod state_store;
 
 pub use runtime::{

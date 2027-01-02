@@ -36,6 +36,7 @@ use crate::reactor::runtime::{
     CompiledGraphFn, InputStrategy, ReactionMode, ReactorFireDecider, ReactorHandle,
     ReactorRuntime, reactor_health_channel,
 };
+use crate::reactor::start_hold::{LoadHold, LoadHolds, StartHold};
 use crate::tenant_scope::{TenantKey, TenantScope, resolve_tenant_key};
 
 /// The declaration of a computation graph, for the
@@ -716,6 +717,8 @@ pub struct ComputationGraphScheduler {
     /// (CLOACINA-T-1227). The scheduler owns it, not a runner. One scheduler
     /// can serve many runners, and a runner can stop before the scheduler.
     supervision: std::sync::Mutex<Option<SupervisionLoop>>,
+    /// The loads of packages that run now (CLOACINA-T-1796).
+    load_holds: LoadHolds,
 }
 
 /// Gives the DAL of the schema of a tenant (CLOACINA-T-1080). A server sets
@@ -746,6 +749,7 @@ impl ComputationGraphScheduler {
             foreign_accumulators: Arc::new(RwLock::new(HashMap::new())),
             foreign_pending: Arc::new(RwLock::new(HashMap::new())),
             supervision: std::sync::Mutex::new(None),
+            load_holds: LoadHolds::default(),
         }
     }
 
@@ -767,6 +771,7 @@ impl ComputationGraphScheduler {
             foreign_accumulators: Arc::new(RwLock::new(HashMap::new())),
             foreign_pending: Arc::new(RwLock::new(HashMap::new())),
             supervision: std::sync::Mutex::new(None),
+            load_holds: LoadHolds::default(),
         }
     }
 
@@ -933,6 +938,20 @@ impl ComputationGraphScheduler {
             ));
         }
         Ok(())
+    }
+
+    /// Keeps back the first fire of each reactor of `tenant` that starts
+    /// before the drop of the returned hold (CLOACINA-T-1796). `None` is a load
+    /// with no tenant. Each reactor then waits for it.
+    ///
+    /// Take it before you load a reactor and the graphs of other packages that
+    /// name it. Drop it after the last bind. Without it, a reactor fires the
+    /// graphs that it has at that time. After a restart, a graph that binds
+    /// later does not get the stored events.
+    ///
+    /// A reactor waits 5 minutes at most.
+    pub fn hold_first_fires(&self, tenant: Option<&str>) -> LoadHold {
+        self.load_holds.take(tenant)
     }
 
     /// Loads and starts a reactor with no subscribers.
@@ -1332,6 +1351,11 @@ impl ComputationGraphScheduler {
         let subscribers: ReactorSubscribers = Arc::new(RwLock::new(HashMap::new()));
         let dispatcher = make_subscriber_dispatcher(reactor_name.clone(), subscribers.clone());
 
+        let start_hold = StartHold::at_load(
+            self.load_holds.of(tenant_id.as_deref()),
+            subscribers.clone(),
+        );
+
         let mut reactor = ReactorRuntime::new(
             dispatcher,
             criteria,
@@ -1349,7 +1373,8 @@ impl ComputationGraphScheduler {
         .with_tenant_id(tenant_id.clone())
         .with_firing_tenant(self.firing_tenant_for(&tenant_id))
         .with_queue_limit(self.limits.queue_max_bytes)
-        .with_barriers(barriers);
+        .with_barriers(barriers)
+        .with_start_hold(start_hold);
 
         // CLOACINA-T-0830: a resolved reactor-constructor decider replaces the
         // built-in WhenAny/WhenAll criteria — the WASM guest's `evaluate` decides
@@ -2067,6 +2092,7 @@ impl ComputationGraphScheduler {
 
             tracing::info!(reactor = %key, "took over reactor from a dead owner");
             let binds = pending.pending_binds;
+            let _hold = self.hold_first_fires(key.tenant_id.as_deref());
             let spawned = self
                 .spawn_reactor_claimed(
                     pending.reactor_name,
@@ -2732,7 +2758,10 @@ impl ComputationGraphScheduler {
         .with_tenant_id(running.declaration.tenant_id.clone())
         .with_firing_tenant(self.firing_tenant_for(&running.declaration.tenant_id))
         .with_queue_limit(self.limits.queue_max_bytes)
-        .with_barriers(barriers);
+        .with_barriers(barriers)
+        .with_start_hold(StartHold::at_restart(
+            self.load_holds.of(running.declaration.tenant_id.as_deref()),
+        ));
         // CLOACINA-T-0830: re-install the reactor-constructor decider on
         // restart. The decider was resolved once at load and is shared
         // (`Arc<dyn ReactorFireDecider>`, `Send + Sync`), so the restart
