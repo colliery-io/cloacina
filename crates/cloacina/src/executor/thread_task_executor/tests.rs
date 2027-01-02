@@ -1250,7 +1250,7 @@ mod sqlite_tests {
         assert_fails_before_the_run(
             &f,
             &exec,
-            "Task not found: public::embedded::exit_wf::missing",
+            "Task not found: public::embedded::exit_wf::missing: no workflow `exit_wf` is loaded",
         )
         .await;
         assert_eq!(runs.load(Ordering::SeqCst), 0);

@@ -387,6 +387,12 @@ async fn a_late_runner_does_not_replace_the_context() {
             .unwrap();
         assert!(matches!(claim, RunnerClaimResult::Claimed), "{backend}");
 
+        let contexts = async || {
+            let rows = run.dal.context().list::<Value>(100, 0).await.unwrap();
+            rows.len()
+        };
+        let before = contexts().await;
+
         // Before the end of the owner.
         run.end(&claimed, &[], Some(late), set("status", json!("late")))
             .await;
@@ -394,6 +400,7 @@ async fn a_late_runner_does_not_replace_the_context() {
         assert_eq!(row.status, "Ready", "{backend}");
         assert_eq!(row.task_configuration, r#"{"kept":true}"#, "{backend}");
         assert_eq!(run.got(&["b"]).await, json!({}), "{backend}");
+        assert_eq!(contexts().await, before, "{backend}");
 
         run.end(&claimed, &[], Some(owner), set("status", json!("owner")))
             .await;
@@ -412,6 +419,8 @@ async fn a_late_runner_does_not_replace_the_context() {
             saved,
             "{backend}"
         );
+        // CLOACINA-T-1788: the late runner left no context row.
+        assert_eq!(contexts().await, before + 1, "{backend}");
     });
 }
 

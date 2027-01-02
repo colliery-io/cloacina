@@ -5,7 +5,7 @@ import subprocess
 import angreal  # type: ignore
 from harness.paths import REPO_ROOT
 
-lint = angreal.command_group(name="lint", about="format, clippy, and credential-logging guards")
+lint = angreal.command_group(name="lint", about="format, clippy, workflow and credential-logging guards")
 
 
 @lint()

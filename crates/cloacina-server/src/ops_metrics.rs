@@ -25,10 +25,12 @@
 //! subscriber has a connection, so it gathers nothing when no Operations page
 //! is open.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
+use cloacina::registry::error::RegistryError;
+use cloacina::registry::workflow_registry as registry;
 use cloacina_api_types::operations::{OpsMetricsEvent, ReconcilerStatus, ServerHealthLite};
 use cloacina_api_types::{AgentInfo, CompilerStatus, ServerMessage};
 use tokio::sync::watch;
@@ -69,6 +71,9 @@ pub fn spawn(state: AppState, mut shutdown: watch::Receiver<bool>) {
         // SEPARATE, tenant-scoped snapshot to each connected view. A tenant sees
         // its own build queue / reconciler / fleet / graph health, never another's.
         let mut last_listening: HashSet<Option<String>> = HashSet::new();
+        // The last snapshot of each view with a subscriber. When a read fails,
+        // the next snapshot takes that part from here (CLOACINA-T-1791).
+        let mut snapshots: HashMap<Option<String>, OpsMetricsEvent> = HashMap::new();
         let mut since_publish = PUBLISH_INTERVAL; // force a publish on first connect
         loop {
             tokio::select! {
@@ -94,6 +99,7 @@ pub fn spawn(state: AppState, mut shutdown: watch::Receiver<bool>) {
                         .into_iter()
                         .filter(|v| state.delivery_sink.has_recipient(OPS_RECIPIENT, v.as_deref()))
                         .collect();
+                    snapshots.retain(|view, _| listening.contains(view));
                     if listening.is_empty() {
                         last_listening.clear();
                         since_publish = PUBLISH_INTERVAL;
@@ -107,7 +113,10 @@ pub fn spawn(state: AppState, mut shutdown: watch::Receiver<bool>) {
                         if !due && last_listening.contains(view) {
                             continue;
                         }
-                        let event = gather(&state, view.as_deref()).await;
+                        let last = snapshots.get(view);
+                        let Some(event) = gather(&state, view.as_deref(), last).await else {
+                            continue;
+                        };
                         match serde_json::to_vec(&event) {
                             Ok(bytes) => {
                                 let id = id_counter.fetch_add(1, Ordering::Relaxed);
@@ -124,6 +133,7 @@ pub fn spawn(state: AppState, mut shutdown: watch::Receiver<bool>) {
                             }
                             Err(e) => warn!(error = %e, "ops_metrics: serialize failed"),
                         }
+                        snapshots.insert(view.clone(), event);
                     }
                     if due {
                         since_publish = Duration::ZERO;
@@ -151,6 +161,12 @@ fn in_view(item_tenant: Option<&str>, view: Option<&str>) -> bool {
     }
 }
 
+/// The value of a read, or `None` after an error, which goes to the log.
+fn logged<T>(what: &str, read: Result<T, RegistryError>) -> Option<T> {
+    read.inspect_err(|e| warn!(error = %e, "ops_metrics: {what} failed"))
+        .ok()
+}
+
 /// Gathers one operational-metrics snapshot for the tenant of a view
 /// (CLOACINA-T-0779). It replaces the four old REST pollers: `/health` and
 /// `/ready`, `GET /v1/compiler/status`, `GET /v1/agents`, and the counts of
@@ -158,26 +174,42 @@ fn in_view(item_tenant: Option<&str>, view: Option<&str>) -> bool {
 /// admin view, or a tenant for the Operations page of a tenant. Thus each
 /// tenant sees its own build queue, reconciler, fleet and graph health, and
 /// never those of a different tenant.
+///
+/// After a failed read, a part keeps its value of `last`, the snapshot before.
+/// `None`: such a part has no value yet, so there is nothing true to show
+/// (CLOACINA-T-1791).
 // Cognitive complexity 29 (limit 25), 15 with no tracing macro calls. Clippy
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
-pub(crate) async fn gather(state: &AppState, view: Option<&str>) -> OpsMetricsEvent {
+pub(crate) async fn gather(
+    state: &AppState,
+    view: Option<&str>,
+    last: Option<&OpsMetricsEvent>,
+) -> Option<OpsMetricsEvent> {
     // The database for this view: the tenant's schema, or admin for the global
-    // view. `resolve("public")` returns the admin (public-schema) db.
+    // view. `resolve("public")` returns the admin (public-schema) db. A tenant
+    // whose database does not resolve never gets the numbers of the admin
+    // schema: they are those of the tenant `public`.
     let db = match view {
         Some(t) => state
             .tenant_databases
             .resolve(t, &state.database)
             .await
-            .unwrap_or_else(|_| state.database.clone()),
-        None => state.database.clone(),
+            .inspect_err(
+                |e| warn!(tenant = %t, error = %e, "ops_metrics: no database for the tenant"),
+            )
+            .ok(),
+        None => Some(state.database.clone()),
     };
 
     // ── Server health rollup, scoped to this view. Deliberately RICHER than
     //    `/ready` (CLOACINA-T-0916): the LB readiness probe is platform-scoped
     //    (DB only), but the operations UI still wants crashed computation
     //    graphs surfaced here — informational, not a pool-ejection signal. ──
-    let db_ready = db.get_postgres_connection().await.is_ok();
+    let db_ready = match &db {
+        Some(db) => db.get_postgres_connection().await.is_ok(),
+        None => false,
+    };
     let graphs = state.graph_scheduler.list_graphs().await;
     let crashed: Vec<String> = graphs
         .iter()
@@ -204,8 +236,12 @@ pub(crate) async fn gather(state: &AppState, view: Option<&str>) -> OpsMetricsEv
 
     // ── Compiler / build pipeline (same mapping as GET /v1/compiler/status),
     //    scoped to this view's schema (its own pending/building/heartbeat). ──
-    let compiler = match cloacina::registry::workflow_registry::build_queue_stats(&db).await {
-        Ok(s) => {
+    let compiler = match &db {
+        Some(db) => logged("build_queue_stats", registry::build_queue_stats(db).await),
+        None => None,
+    };
+    let compiler = match compiler {
+        Some(s) => {
             let status = if s.building > 0 {
                 "building"
             } else if s.pending > 0 {
@@ -225,71 +261,55 @@ pub(crate) async fn gather(state: &AppState, view: Option<&str>) -> OpsMetricsEv
                 tenants: Vec::new(),
             }
         }
-        Err(e) => {
-            warn!(error = %e, "ops_metrics: build_queue_stats failed");
-            CompilerStatus {
-                status: "idle".to_string(),
-                pending: 0,
-                building: 0,
-                seconds_since_heartbeat: None,
-                last_success_at: None,
-                last_failure_at: None,
-                tenants: Vec::new(),
-            }
-        }
+        None => last?.compiler.clone(),
     };
 
     // ── Fleet roster (same mapping as GET /v1/agents). CLOACINA-T-0916: read
     //    from the DB-backed roster so the ops view spans every replica. ──
     let now = chrono::Utc::now();
-    let fleet: Vec<AgentInfo> = state
-        .agent_registry
-        .live_agents()
-        .await
-        .unwrap_or_else(|e| {
+    let fleet: Vec<AgentInfo> = match state.agent_registry.live_agents().await {
+        Ok(agents) => agents
+            .into_iter()
+            .filter(|r| in_view(r.tenant_id.as_deref(), view))
+            .map(|r| AgentInfo {
+                agent_id: r.agent_id,
+                target_triple: r.target_triple,
+                max_concurrency: r.max_concurrency,
+                in_flight: r.in_flight,
+                available_capacity: r.available_capacity,
+                seconds_since_heartbeat: (now - r.last_heartbeat_at.0).num_seconds().max(0) as u64,
+                capabilities: r.capabilities,
+                tenant_id: r.tenant_id,
+            })
+            .collect(),
+        Err(e) => {
             warn!(error = %e, "ops_metrics: fleet roster read failed");
-            Vec::new()
-        })
-        .into_iter()
-        .filter(|r| in_view(r.tenant_id.as_deref(), view))
-        .map(|r| AgentInfo {
-            agent_id: r.agent_id,
-            target_triple: r.target_triple,
-            max_concurrency: r.max_concurrency,
-            in_flight: r.in_flight,
-            available_capacity: r.available_capacity,
-            seconds_since_heartbeat: (now - r.last_heartbeat_at.0).num_seconds().max(0) as u64,
-            capabilities: r.capabilities,
-            tenant_id: r.tenant_id,
-        })
-        .collect();
+            last?.fleet.clone()
+        }
+    };
 
     // ── Reconciler / package availability, scoped to this view's schema. ──
-    let reconciler = match cloacina::registry::workflow_registry::reconciler_stats(&db).await {
-        Ok(s) => ReconcilerStatus {
+    let reconciler = match &db {
+        Some(db) => logged("reconciler_stats", registry::reconciler_stats(db).await),
+        None => None,
+    };
+    let reconciler = match reconciler {
+        Some(s) => ReconcilerStatus {
             status: if s.failed > 0 { "errors" } else { "ok" }.to_string(),
             built: s.built,
             failed: s.failed,
             last_built_at: s.last_built_at.map(|t| t.to_rfc3339()),
         },
-        Err(e) => {
-            warn!(error = %e, "ops_metrics: reconciler_stats failed");
-            ReconcilerStatus {
-                status: "ok".to_string(),
-                built: 0,
-                failed: 0,
-                last_built_at: None,
-            }
-        }
+        None => last?.reconciler.clone(),
     };
 
-    OpsMetricsEvent {
+    Some(OpsMetricsEvent {
         server,
         compiler,
         fleet,
         reconciler,
         ts: chrono::Utc::now().to_rfc3339(),
-    }
+    })
 }
 
 #[cfg(test)]

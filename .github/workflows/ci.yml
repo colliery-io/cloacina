@@ -832,6 +832,15 @@ jobs:
       - name: Clippy (PostgreSQL)
         run: cargo clippy --features postgres --all-targets -- -D warnings
 
+      # CLOACINA-T-1528: the two steps above build both backends, because the
+      # default features have both. A wheel has one backend, so these steps
+      # lint the library and the wheel with one.
+      - name: Clippy (SQLite only)
+        run: cargo clippy -p cloacina -p cloacina-python --no-default-features --features sqlite,macros -- -D warnings
+
+      - name: Clippy (PostgreSQL only)
+        run: cargo clippy -p cloacina -p cloacina-python --no-default-features --features postgres,macros -- -D warnings
+
   # OpenAPI spec drift gate (CLOACI-T-0643 / NFR-001): the committed
   # docs/public/openapi.json must match a fresh `emit-openapi` from the
   # server. Fails when routes/DTOs change without regenerating the spec.
@@ -2076,11 +2085,10 @@ jobs:
       # CLOACINA-T-1127: a pod at its memory limit. The kubelet of the kind
       # cluster sets `singleProcessOOMKill: true` (.github/kind/helm-e2e.yaml),
       # so the kernel kills one process: the worker, by its OOM score. The
-      # task fills 1 GiB in one step on an agent of 512Mi, inside the 250 ms
-      # between two memory reads of the agent. A read can still fall in the
-      # short window between the task's 384Mi and the pod's limit: then the
-      # agent stops the task itself. Such a run is logged and run again, up
-      # to three runs. Expected time: about 2 minutes.
+      # agent reads the memory of its pod at start: 512Mi. Then the step lowers
+      # `memory.max` of the container on the node to 300Mi. So the task gets to
+      # the limit of the kernel before its own 384Mi, and the memory check of
+      # the agent never stops it first. Expected time: about 2 minutes.
       - name: A pod at its memory limit loses a worker, not the agent
         timeout-minutes: 12
         run: |
@@ -2184,32 +2192,31 @@ jobs:
             echo "${execution} ${status}"
           }
 
-          kernel=no
-          for run in 1 2 3; do
-            before=$(oom_kills)
-            read -r execution status < <(execute "/tmp/helm-e2e/oom-grow-${run}.json" '{"context": {"grow": true}}')
-            after=$(oom_kills)
-            echo "run ${run}: ${status}; oom_kill of the pod's cgroup ${before} -> ${after}"
-            jq . "/tmp/helm-e2e/oom-grow-${run}.json.tasks"
-            [ "${status}" = Failed ]
-            if grep -q "the agent ran out of memory: the kernel killed the task's worker" \
-                "/tmp/helm-e2e/oom-grow-${run}.json.tasks"; then
-              [ "${after}" -gt "${before}" ]
-              kernel=yes
-              break
-            fi
-            if grep -q -e "exceeded its memory limit" -e "it stopped this task" \
-                "/tmp/helm-e2e/oom-grow-${run}.json.tasks"; then
-              echo "run ${run}: the agent's own memory check stopped the task first; run again"
-              continue
-            fi
-            echo "run ${run} failed for another reason" >&2
-            exit 1
-          done
-          if [ "${kernel}" != yes ]; then
-            echo "in three runs the kernel never killed the worker" >&2
-            exit 1
-          fi
+          # The limit of the kernel, below what the agent knows.
+          node=$(kubectl get pod -n "${NS}" "${pod}" -o jsonpath='{.spec.nodeName}')
+          container=$(kubectl get pod -n "${NS}" "${pod}" \
+            -o jsonpath='{.status.containerStatuses[0].containerID}')
+          cgroup=$(docker exec "${node}" find /sys/fs/cgroup -type d \
+            -name "*${container##*/}*" -print -quit)
+          echo "cgroup of the agent container on ${node}: ${cgroup}"
+          [ -n "${cgroup}" ]
+          limit=$(docker exec "${node}" cat "${cgroup}/memory.max")
+          [ "${limit}" = $((512 * 1024 * 1024)) ]
+          set_limit() {
+            docker exec "${node}" sh -c "echo $1 > '${cgroup}/memory.max'"
+          }
+          set_limit $((300 * 1024 * 1024))
+
+          before=$(oom_kills)
+          read -r execution status < <(execute /tmp/helm-e2e/oom-grow.json '{"context": {"grow": true}}')
+          after=$(oom_kills)
+          set_limit "${limit}"
+          echo "the run that grows: ${status}; oom_kill of the pod's cgroup ${before} -> ${after}"
+          jq . /tmp/helm-e2e/oom-grow.json.tasks
+          [ "${status}" = Failed ]
+          grep -q "the agent ran out of memory: the kernel killed the task's worker" \
+            /tmp/helm-e2e/oom-grow.json.tasks
+          [ "${after}" -gt "${before}" ]
 
           # The agent was not killed: its container never restarted, and it
           # is still registered under the same pod.
@@ -2242,7 +2249,7 @@ jobs:
         run: |
           set -euo pipefail
           FIRST=cloacina-tenant-public
-          SECOND=two-tenant-public
+          SECOND="two-tenant-public"
           LABEL=cloacina.deployment
           API=http://127.0.0.1:18083
           forward=""

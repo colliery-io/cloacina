@@ -948,10 +948,12 @@ async fn visible_reactors(
         .reactors()
         .await
         .map_err(|e| ApiError::internal_logged("reactor assignments read failed", &e))?;
-    Ok(reactors
+    let mut reactors: Vec<ReportedReactor> = reactors
         .into_iter()
         .filter(|r| graph_visible(auth, r.tenant()))
-        .collect())
+        .collect();
+    assigner.explain_waits(&mut reactors).await;
+    Ok(reactors)
 }
 
 /// The reactor `name`, when the caller can see it. Else 404, as for a reactor
@@ -1004,21 +1006,27 @@ fn report_is_stale(reactor: &ReportedReactor, now: chrono::DateTime<chrono::Utc>
 /// said `reported`. It is that health, or `{"state": "failed", "error",
 /// "failures", "next_try_at"}` when the owner reports that no worker runs the
 /// reactor (CLOACINA-T-1736). When the report is stale, it is `{"state":
-/// "stale", "reported_at", "last"}`.
+/// "stale", "reported_at", "last"}`. For a reactor that waits for an agent, it
+/// also has `wait_reason`: the code and the text (CLOACINA-T-1795).
 fn shown_health(
     reactor: &ReportedReactor,
     reported: &serde_json::Value,
     now: chrono::DateTime<chrono::Utc>,
 ) -> serde_json::Value {
     let reported = reactor.failed_health().unwrap_or_else(|| reported.clone());
-    if !report_is_stale(reactor, now) {
-        return reported;
+    let mut shown = if report_is_stale(reactor, now) {
+        serde_json::json!({
+            "state": "stale",
+            "reported_at": reactor.reported_at.map(|at| at.to_rfc3339()),
+            "last": reported,
+        })
+    } else {
+        reported
+    };
+    if let (Some(why), Some(shown)) = (&reactor.wait_reason, shown.as_object_mut()) {
+        shown.insert("wait_reason".to_string(), serde_json::json!(why));
     }
-    serde_json::json!({
-        "state": "stale",
-        "reported_at": reactor.reported_at.map(|at| at.to_rfc3339()),
-        "last": reported,
-    })
+    shown
 }
 
 /// The reactor as the API shows it: from the report of the owner, or from its
@@ -1979,6 +1987,7 @@ mod tests {
                 start_push_id: None,
                 needs_placement: false,
             },
+            wait_reason: None,
             spec: ReactorSpec::default(),
             report: age.map(|_| RunnerReport {
                 reactors: vec![ReactorStatus {
@@ -2105,6 +2114,29 @@ mod tests {
             reported_accumulators(&fresh, now())[0].state.as_deref(),
             Some("live")
         );
+    }
+
+    /// CLOACINA-T-1795: a reactor that waits for an agent shows the code and the
+    /// text. This is also so while its owner runs the old version.
+    #[test]
+    fn a_reactor_that_waits_for_an_agent_shows_the_reason() {
+        let why = cloacina_api_types::TaskWaitReason::new("platform", "no agent fits");
+        let shown = serde_json::json!({"code": "platform", "message": "no agent fits"});
+        for (mut reactor, state) in [
+            (reported(None, None), "unassigned"),
+            (
+                reported(Some("agent-a"), Some(std::time::Duration::from_secs(1))),
+                "live",
+            ),
+        ] {
+            reactor.wait_reason = Some(why.clone());
+            let health = serde_json::json!({"state": state, "wait_reason": shown});
+            assert_eq!(reported_reactor_statuses(&reactor, now())[0].health, health);
+            // The graphs come from the report of the owner, or from the spec.
+            for graph in reported_graphs(&reactor, now()) {
+                assert_eq!(graph.health, health);
+            }
+        }
     }
 
     /// CLOACINA-T-1736: the owner reports that no worker runs the reactor. The

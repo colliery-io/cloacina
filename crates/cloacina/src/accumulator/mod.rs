@@ -20,14 +20,16 @@
 //! that takes events from a source, can combine them, and pushes typed
 //! boundaries to the reactor. CLOACINA-D-0004 is the full specification.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::computation_graph::types::{self, SourceName};
+use crate::reactor::runtime::PersistBarriers;
 
 pub mod stream_backend;
 
@@ -205,7 +207,8 @@ pub trait EventSource: Send + 'static {
 /// from this. So after a restart, it reads again each event that the host did
 /// not store.
 pub trait SourceAck: Send + Sync {
-    /// The host stored the first `count` events that the source pushed. It
+    /// The host stored the first `count` events that the source pushed. With
+    /// no store, the host took them, and a stop of the process loses them. It
     /// must be fast and must not block, because the runtime calls it on the
     /// path of each event.
     fn durable(&self, count: u64);
@@ -346,6 +349,10 @@ pub struct BoundarySender {
     /// The most bytes of one value into the accumulator, and of one boundary
     /// to the reactor (CLOACINA-T-1327). 0 means no limit.
     value_max_bytes: u64,
+    /// The waiters of the persist barriers of the reactor (CLOACINA-T-1792).
+    /// `None` when the other end of the channel is not a reactor of the
+    /// scheduler.
+    barriers: Option<PersistBarriers>,
 }
 
 /// The read-only freshness probe of an accumulator: the count of sends,
@@ -358,6 +365,9 @@ pub struct FreshnessHandle {
     last_event_ms: Arc<std::sync::atomic::AtomicI64>,
     buffer_depth: Arc<std::sync::atomic::AtomicI64>,
     buffer_capacity: Arc<std::sync::atomic::AtomicI64>,
+    /// The waiters of the persist barriers of the reactor. The handle brings
+    /// them from the scheduler to the sender (CLOACINA-T-1792).
+    barriers: Option<PersistBarriers>,
 }
 
 impl Default for FreshnessHandle {
@@ -375,6 +385,15 @@ impl FreshnessHandle {
             last_event_ms: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             buffer_depth: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
             buffer_capacity: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
+            barriers: None,
+        }
+    }
+
+    /// A new probe for an accumulator of the reactor that answers `barriers`.
+    pub(crate) fn of_reactor(barriers: PersistBarriers) -> Self {
+        Self {
+            barriers: Some(barriers),
+            ..Self::new()
         }
     }
 
@@ -421,6 +440,7 @@ impl BoundarySender {
             buffer_depth: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
             buffer_capacity: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
             value_max_bytes: 0,
+            barriers: None,
         }
     }
 
@@ -440,6 +460,7 @@ impl BoundarySender {
             buffer_depth: freshness.buffer_depth.clone(),
             buffer_capacity: freshness.buffer_capacity.clone(),
             value_max_bytes: 0,
+            barriers: freshness.barriers.clone(),
         }
     }
 
@@ -460,6 +481,55 @@ impl BoundarySender {
     /// Returns `Send` when `boundary` does not serialize, or the channel has no receiver.
     /// Returns `ValueTooLarge` when the bytes are over the value limit.
     pub async fn send<T: Serialize>(&self, boundary: &T) -> Result<(), AccumulatorError> {
+        let bytes = self.encode(boundary)?;
+        self.inner
+            .send((self.source_name.clone(), bytes))
+            .await
+            .map_err(|e| AccumulatorError::Send(format!("channel send failed: {}", e)))?;
+        self.count_send();
+        Ok(())
+    }
+
+    /// Sends a boundary as [`send`](Self::send) does, with a persist barrier
+    /// directly behind it (CLOACINA-T-1792). Gives the waiter of the barrier.
+    /// It gets its answer when the reactor has the boundary in its stored
+    /// state. It closes with no answer when the reactor did not store it.
+    ///
+    /// Gives `None` when no reactor answers barriers.
+    async fn send_with_barrier<T: Serialize>(
+        &self,
+        boundary: &T,
+    ) -> Result<Option<oneshot::Receiver<()>>, AccumulatorError> {
+        let Some(ref barriers) = self.barriers else {
+            return self.send(boundary).await.map(|()| None);
+        };
+        let bytes = self.encode(boundary)?;
+        // The room for the two comes first. So a reactor that takes the
+        // boundary takes its barrier too.
+        let mut room = self
+            .inner
+            .reserve_many(2)
+            .await
+            .map_err(|e| AccumulatorError::Send(format!("channel send failed: {}", e)))?;
+        let (answer, waiter) = oneshot::channel();
+        let barrier = SourceName::new(crate::reactor::runtime::PERSIST_BARRIER_SOURCE);
+        // The lock covers the two sends. So the barrier of a different
+        // accumulator cannot answer this waiter before the boundary is in the
+        // channel.
+        let mut waiters = barriers.lock().unwrap_or_else(|e| e.into_inner());
+        waiters.push_back(answer);
+        for message in [(self.source_name.clone(), bytes), (barrier, Vec::new())] {
+            if let Some(permit) = room.next() {
+                permit.send(message);
+            }
+        }
+        drop(waiters);
+        self.count_send();
+        Ok(Some(waiter))
+    }
+
+    /// Serializes a boundary, and checks the value limit.
+    fn encode<T: Serialize>(&self, boundary: &T) -> Result<Vec<u8>, AccumulatorError> {
         let bytes = types::serialize(boundary)
             .map_err(|e| AccumulatorError::Send(format!("serialization failed: {}", e)))?;
         if crate::reactor::limits::over(bytes.len(), self.value_max_bytes) {
@@ -469,14 +539,14 @@ impl BoundarySender {
                 limit: self.value_max_bytes,
             });
         }
-        self.inner
-            .send((self.source_name.clone(), bytes))
-            .await
-            .map_err(|e| AccumulatorError::Send(format!("channel send failed: {}", e)))?;
+        Ok(bytes)
+    }
+
+    /// Counts one send, and records its time for the freshness probe
+    /// (CLOACINA-T-0765).
+    fn count_send(&self) {
         self.sequence.fetch_add(1, Ordering::SeqCst);
-        // CLOACINA-T-0765: stamp last-emit for the freshness probe.
         self.last_event_ms.store(now_unix_ms(), Ordering::Relaxed);
-        Ok(())
     }
 
     /// The source name of this sender.
@@ -513,6 +583,7 @@ impl BoundarySender {
             last_event_ms: self.last_event_ms.clone(),
             buffer_depth: self.buffer_depth.clone(),
             buffer_capacity: self.buffer_capacity.clone(),
+            barriers: self.barriers.clone(),
         }
     }
 }
@@ -534,6 +605,7 @@ impl BoundarySender {
             buffer_depth: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
             buffer_capacity: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
             value_max_bytes: 0,
+            barriers: None,
         }
     }
 }
@@ -653,17 +725,20 @@ async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
     // Create merge channel — carries raw bytes from all sources
     let (event_tx, mut event_rx) = mpsc::channel::<Vec<u8>>(config.merge_channel_capacity);
 
-    // CLOACINA-T-1323: how the source learns what is stored, and how many of
-    // its events were taken all the way.
-    let source_ack = event_source.as_ref().and_then(|source| source.ack());
-    let mut source_taken: u64 = 0;
+    // CLOACINA-T-1323: how the source learns what is stored.
+    let mut source_events = event_source
+        .as_ref()
+        .and_then(|source| source.ack())
+        .map(|ack| SourceEvents::new(ack, &ctx));
 
     // The task of the event source. A drop of the set stops it, so the source
     // never outlives the runtime (CLOACINA-T-1402).
     let mut source_task = tokio::task::JoinSet::new();
+    // The source has its own signal. It ends after the last answers of the
+    // reactor, so it can still commit them.
+    let (stop_source, shutdown_source) = shutdown_signal();
     if let Some(source) = event_source {
         set_health(&ctx, AccumulatorHealth::Connecting);
-        let shutdown_source = ctx.shutdown.clone();
         let event_tx_source = event_tx.clone();
         let name_source = ctx.name.clone();
         source_task.spawn(async move {
@@ -703,6 +778,12 @@ async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
                 }
             },
             Some(event) = socket_rx.recv() => (event, true),
+            stored = SourceEvents::oldest_answer(&mut source_events) => {
+                if let Some(ref mut events) = source_events {
+                    events.settle_oldest(&ctx, stored);
+                }
+                continue;
+            }
             _ = shutdown_proc.changed() => {
                 tracing::debug!(name = %ctx.name, "processor task shutting down");
                 break;
@@ -711,19 +792,28 @@ async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
         // CLOACINA-T-1327: an event over the value limit is dropped. It still
         // counts as taken, so the acks of the events after it go on.
         let at = if from_socket { "socket" } else { "source" };
+        let with_answer = !from_socket && source_events.as_ref().is_some_and(|e| e.wait);
+        let mut answer = None;
         if !drops_oversized_event(&ctx, event.len(), at) {
             let emit_started = std::time::Instant::now();
             if let Some(boundary) = acc.process(event) {
-                match send_boundary(&ctx, &boundary).await {
-                    Sent::Delivered => persist_boundary(&ctx, &boundary).await,
-                    Sent::Dropped => {}
+                match send_for_answer(&ctx, &boundary, with_answer).await {
+                    Ok(waiter) => {
+                        answer = waiter;
+                        persist_boundary(&ctx, &boundary).await;
+                    }
                     // No reactor got the event, so it does not count as taken.
                     // The count of a source covers each event before it, so no
                     // later event can count either: the loop ends.
-                    Sent::Stopped => break,
+                    Err(Sent::Stopped) => break,
+                    Err(_) => {}
                 }
             }
-            if let Err(e) = acc.save_state(&ctx).await {
+            let saved = acc.save_state(&ctx).await;
+            if let Some(ref mut events) = source_events {
+                events.state_saved = saved.is_ok();
+            }
+            if let Err(e) = saved {
                 tracing::warn!(name = %ctx.name, "accumulator state save failed: {}", e);
                 record_accumulator_persist_failure(&ctx, "checkpoint");
             }
@@ -731,10 +821,12 @@ async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
         }
         if from_socket {
             socket_event_consumed(&ctx);
-        } else if let Some(ack) = &source_ack {
-            source_taken += 1;
-            source_event_consumed(&ctx, source_taken, ack);
+        } else if let Some(ref mut events) = source_events {
+            events.took_one(&ctx, answer);
         }
+    }
+    if let Some(ref mut events) = source_events {
+        events.settle_all(&ctx).await;
     }
 
     // A source that waits in a send to the full merge channel goes on when the
@@ -742,10 +834,101 @@ async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
     // else tells an idle source to end.
     drop(event_rx);
     drop(socket_rx);
+    let _ = stop_source.send(true);
     if !*ctx.shutdown.borrow() {
         source_task.abort_all();
     }
     while source_task.join_next().await.is_some() {}
+}
+
+/// The events of a stream source that the accumulator took (CLOACINA-T-1794).
+/// The source gets the count of an event when the stored state of the reactor
+/// has its boundary. So a kill loses no event: the source reads each one again
+/// that the state does not have.
+struct SourceEvents {
+    ack: Arc<dyn SourceAck>,
+    /// How many events the accumulator took.
+    taken: u64,
+    /// Whether the count of an event waits for the answer of the reactor. Not
+    /// with no store, or with no reactor that answers. Not with the store of a
+    /// graph runner: it keeps each count until the next checkpoint.
+    wait: bool,
+    /// The count after each boundary with no answer, the oldest first.
+    waiting: VecDeque<(u64, oneshot::Receiver<()>)>,
+    /// Whether the newest answer said that the reactor stored its state.
+    reactor_stored: bool,
+    /// Whether the last save of the own state of the accumulator succeeded.
+    state_saved: bool,
+}
+
+impl SourceEvents {
+    fn new(ack: Arc<dyn SourceAck>, ctx: &AccumulatorContext) -> Self {
+        let wait = ctx.output.barriers.is_some()
+            && ctx
+                .checkpoint
+                .as_ref()
+                .is_some_and(|handle| !handle.store().stores_at_a_checkpoint());
+        Self {
+            ack,
+            taken: 0,
+            wait,
+            waiting: VecDeque::new(),
+            reactor_stored: true,
+            state_saved: true,
+        }
+    }
+
+    /// Counts one event, with the waiter of its boundary when it has one.
+    fn took_one(&mut self, ctx: &AccumulatorContext, answer: Option<oneshot::Receiver<()>>) {
+        self.taken += 1;
+        if let Some(answer) = answer {
+            self.waiting.push_back((self.taken, answer));
+        } else if let Some((count, _)) = self.waiting.back_mut() {
+            // An event with no boundary is safe with the event before it.
+            *count = self.taken;
+        } else {
+            self.tell(ctx, self.taken);
+        }
+    }
+
+    /// Waits for the answer to the oldest boundary. Gives false when the
+    /// reactor did not store it. With no boundary that waits, it waits for
+    /// ever.
+    async fn oldest_answer(events: &mut Option<Self>) -> bool {
+        match events.as_mut().and_then(|e| e.waiting.front_mut()) {
+            Some((_, answer)) => answer.await.is_ok(),
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Takes the oldest boundary off. The next stored state of the reactor has
+    /// each boundary before it too. So after a failed write, the next count
+    /// covers this event.
+    fn settle_oldest(&mut self, ctx: &AccumulatorContext, stored: bool) {
+        if let Some((count, _)) = self.waiting.pop_front() {
+            self.reactor_stored = stored;
+            self.tell(ctx, count);
+        }
+    }
+
+    /// Waits at the end of the accumulator for the last answers.
+    async fn settle_all(&mut self, ctx: &AccumulatorContext) {
+        let _ = tokio::time::timeout(ANSWER_WAIT, async {
+            while let Some((_, answer)) = self.waiting.front_mut() {
+                let stored = answer.await.is_ok();
+                self.settle_oldest(ctx, stored);
+            }
+        })
+        .await;
+    }
+
+    /// Tells the source that the first `count` events are safe, unless a write
+    /// failed.
+    fn tell(&self, ctx: &AccumulatorContext, count: u64) {
+        if !self.wait || (self.reactor_stored && self.state_saved) {
+            source_event_consumed(ctx, count, &self.ack);
+        }
+    }
 }
 
 /// Makes a shutdown signal pair.
@@ -935,7 +1118,8 @@ pub async fn polling_accumulator_runtime<P: PollingAccumulator>(
 /// A flush occurs on:
 /// - The flush interval of the timer.
 /// - The buffer size threshold (optional).
-/// - Shutdown, which drains the rest of the buffer.
+/// - Shutdown, when the accumulator has no store. With a store, the events
+///   stay in it, and the next start takes them.
 #[async_trait::async_trait]
 pub trait BatchAccumulator: Send + 'static {
     /// The typed boundary that the accumulator makes from the batch.
@@ -990,23 +1174,8 @@ pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
         ctx.output.set_buffer_capacity(cap as u64);
     }
 
-    // Restore buffered events from checkpoint if available
-    let mut buffer: Vec<Vec<u8>> = Vec::new();
-    if let Some(ref handle) = ctx.checkpoint {
-        match handle.load::<Vec<Vec<u8>>>().await {
-            Ok(Some(raw_events)) => {
-                buffer = raw_events;
-                if !buffer.is_empty() {
-                    tracing::info!(name = %ctx.name, events = buffer.len(), "batch buffer restored from checkpoint");
-                    set_accumulator_buffer_depth(&ctx, buffer.len() as f64);
-                }
-            }
-            Ok(None) => {}
-            Err(e) => {
-                tracing::warn!(name = %ctx.name, "failed to load batch checkpoint: {}", e);
-            }
-        }
-    }
+    let mut buffer = BatchBuffer::restore(&ctx).await;
+    set_accumulator_buffer_depth(&ctx, buffer.events.len() as f64);
 
     // Create timer only if interval is configured
     let mut timer = config.flush_interval.map(tokio::time::interval);
@@ -1028,30 +1197,24 @@ pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
                     socket_event_consumed(&ctx);
                     continue;
                 }
-                buffer.push(bytes);
-                set_accumulator_buffer_depth(&ctx, buffer.len() as f64);
+                buffer.events.push(bytes);
+                set_accumulator_buffer_depth(&ctx, buffer.events.len() as f64);
                 // Persist buffer snapshot for crash resilience
-                persist_batch_buffer(&ctx, &buffer).await;
+                buffer.store(&ctx).await;
                 // The snapshot holds the event: it is taken, also when the
                 // flush below does not get to the reactor.
                 socket_event_consumed(&ctx);
                 // Check size threshold
-                if let Some(max) = config.max_buffer_size
-                    && buffer.len() >= max {
-                        if !flush_batch(&mut acc, &mut buffer, &ctx).await {
-                            break;
-                        }
-                        set_accumulator_buffer_depth(&ctx, 0.0);
-                    }
+                if config.max_buffer_size.is_some_and(|max| buffer.events.len() >= max)
+                    && !flush_batch(&mut acc, &mut buffer, &ctx).await
+                {
+                    break;
+                }
             }
             Some(()) = flush_rx.recv() => {
-                // The snapshot stays when the reactor did not get the batch.
                 if !flush_batch(&mut acc, &mut buffer, &ctx).await {
                     break;
                 }
-                set_accumulator_buffer_depth(&ctx, 0.0);
-                // Clear checkpoint after flush (buffer is empty)
-                persist_batch_buffer(&ctx, &[]).await;
             }
             _ = async {
                 match timer.as_mut() {
@@ -1062,17 +1225,135 @@ pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
                 if !flush_batch(&mut acc, &mut buffer, &ctx).await {
                     break;
                 }
-                set_accumulator_buffer_depth(&ctx, 0.0);
+            }
+            safe = buffer.oldest_answer() => {
+                buffer.settle_oldest(safe);
+                buffer.store(&ctx).await;
             }
             _ = shutdown.changed() => {
-                tracing::debug!(name = %ctx.name, "batch accumulator shutting down, draining buffer");
-                // Drain remaining buffer on shutdown
-                flush_batch(&mut acc, &mut buffer, &ctx).await;
-                set_accumulator_buffer_depth(&ctx, 0.0);
+                tracing::debug!(name = %ctx.name, "batch accumulator shutting down");
                 break;
             }
         }
     }
+    stop_batch(&mut acc, &mut buffer, &ctx).await;
+}
+
+/// How long an accumulator waits at shutdown for the reactor to store the
+/// boundaries that it sent. An event with no answer goes out again at the next
+/// start.
+const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The events of a batch accumulator (CLOACINA-T-1792). The stored snapshot
+/// holds each event that no stored state of the reactor holds: the sent batches
+/// with no answer, then the buffer. So a kill loses no event, and a restart
+/// does not send a batch that the reactor has.
+#[derive(Default)]
+struct BatchBuffer {
+    /// The events of the next batch.
+    events: Vec<Vec<u8>>,
+    /// The batches that the reactor got and did not store yet, the oldest
+    /// first.
+    sent: VecDeque<SentBatch>,
+    /// The events of the sent batches that the reactor could not store. They
+    /// leave the snapshot with the next batch that it stores.
+    not_stored: Vec<Vec<u8>>,
+    /// Whether the store has the snapshot.
+    in_store: bool,
+}
+
+/// One batch that the reactor got.
+struct SentBatch {
+    events: Vec<Vec<u8>>,
+    /// Gets the answer when the stored state of the reactor has the batch.
+    answer: oneshot::Receiver<()>,
+}
+
+impl BatchBuffer {
+    /// Loads the events of the snapshot, when the accumulator has a store.
+    async fn restore(ctx: &AccumulatorContext) -> Self {
+        let mut buffer = Self::default();
+        let Some(ref handle) = ctx.checkpoint else {
+            return buffer;
+        };
+        match handle.load::<Vec<Vec<u8>>>().await {
+            Ok(events) => {
+                buffer.in_store = true;
+                buffer.events = events.unwrap_or_default();
+                if !buffer.events.is_empty() {
+                    tracing::info!(name = %ctx.name, events = buffer.events.len(), "batch buffer restored from checkpoint");
+                }
+            }
+            Err(e) => {
+                tracing::warn!(name = %ctx.name, "failed to load batch checkpoint: {}", e);
+            }
+        }
+        buffer
+    }
+
+    /// Writes the snapshot to the store. A failure goes to the log and a
+    /// counter.
+    async fn store(&mut self, ctx: &AccumulatorContext) {
+        let Some(ref handle) = ctx.checkpoint else {
+            return;
+        };
+        let snapshot: Vec<&Vec<u8>> = self
+            .not_stored
+            .iter()
+            .chain(self.sent.iter().flat_map(|batch| &batch.events))
+            .chain(&self.events)
+            .collect();
+        let saved = handle.save(&snapshot).await;
+        self.in_store = saved.is_ok();
+        if let Err(e) = saved {
+            tracing::warn!(name = %ctx.name, "batch buffer checkpoint failed: {}", e);
+            record_accumulator_persist_failure(ctx, "batch_buffer");
+        }
+    }
+
+    /// Waits for the answer to the oldest sent batch. Gives false when the
+    /// reactor did not store the batch. With no sent batch, it waits for ever.
+    async fn oldest_answer(&mut self) -> bool {
+        match self.sent.front_mut() {
+            Some(batch) => (&mut batch.answer).await.is_ok(),
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Takes the oldest sent batch off. Its events stay in the snapshot when
+    /// they are not `safe` in the stored state of the reactor.
+    fn settle_oldest(&mut self, safe: bool) {
+        if let Some(batch) = self.sent.pop_front()
+            && !safe
+        {
+            self.not_stored.extend(batch.events);
+        }
+    }
+}
+
+/// Ends a batch accumulator. With a store, the events in the buffer stay in
+/// it for the next start. It waits for the answers of the sent batches, so
+/// that the next start does not send them again. With no store, or after a
+/// failed write, it flushes the buffer.
+async fn stop_batch<B: BatchAccumulator>(
+    acc: &mut B,
+    buffer: &mut BatchBuffer,
+    ctx: &AccumulatorContext,
+) {
+    if !buffer.in_store {
+        flush_batch(acc, buffer, ctx).await;
+    }
+    if buffer.sent.is_empty() {
+        return;
+    }
+    let _ = tokio::time::timeout(ANSWER_WAIT, async {
+        while !buffer.sent.is_empty() {
+            let safe = buffer.oldest_answer().await;
+            buffer.settle_oldest(safe);
+        }
+    })
+    .await;
+    buffer.store(ctx).await;
 }
 
 /// Tells the store of the accumulator that the accumulator took one event of
@@ -1085,9 +1366,10 @@ fn socket_event_consumed(ctx: &AccumulatorContext) {
     }
 }
 
-/// Tells the store of the accumulator that the accumulator took `taken`
-/// events of its stream source all the way (CLOACINA-T-1323). With no store,
-/// nothing keeps the count, so the function tells the source at once.
+/// Tells the store of the accumulator about the first `taken` events of its
+/// stream source (CLOACINA-T-1323). They are safe, or, in a graph runner, taken
+/// all the way. With no store, nothing keeps the count, so the function tells
+/// the source at once.
 fn source_event_consumed(ctx: &AccumulatorContext, taken: u64, ack: &Arc<dyn SourceAck>) {
     match ctx.checkpoint {
         Some(ref handle) => handle.store().source_event_consumed(
@@ -1100,39 +1382,48 @@ fn source_event_consumed(ctx: &AccumulatorContext, taken: u64, ack: &Arc<dyn Sou
     }
 }
 
-/// Stores a snapshot of the batch buffer, so that the buffer survives a
-/// crash. A failure goes to the log and a counter.
-async fn persist_batch_buffer(ctx: &AccumulatorContext, buffer: &[Vec<u8>]) {
-    if let Some(ref handle) = ctx.checkpoint
-        && let Err(e) = handle.save(&buffer.to_vec()).await
-    {
-        tracing::warn!(name = %ctx.name, "batch buffer checkpoint failed: {}", e);
-        record_accumulator_persist_failure(ctx, "batch_buffer");
-    }
-}
-
 /// Flushes the buffer through the batch accumulator, and sends the boundary
-/// that it makes, if any. Gives false when the accumulator must stop.
+/// that it makes, if any. Gives false when the accumulator must stop. With a
+/// store, the batch then goes back to the buffer.
 async fn flush_batch<B: BatchAccumulator>(
     acc: &mut B,
-    buffer: &mut Vec<Vec<u8>>,
+    buffer: &mut BatchBuffer,
     ctx: &AccumulatorContext,
 ) -> bool {
-    if buffer.is_empty() {
+    if buffer.events.is_empty() {
         return true;
     }
     let emit_started = std::time::Instant::now();
-    let batch = std::mem::take(buffer);
+    let batch = std::mem::take(&mut buffer.events);
     let count = batch.len();
+    // With a store, the snapshot keeps the batch after the flush.
+    let kept = ctx.checkpoint.as_ref().map(|_| batch.clone());
     if let Some(output) = acc.process_batch(batch) {
-        match send_boundary(ctx, &output).await {
-            Sent::Delivered => {
+        match send_for_answer(ctx, &output, ctx.checkpoint.is_some()).await {
+            Ok(answer) => {
                 tracing::debug!(name = %ctx.name, events = count, "batch flushed");
                 persist_boundary(ctx, &output).await;
+                if let (Some(events), Some(answer)) = (kept, answer) {
+                    let mut all = std::mem::take(&mut buffer.not_stored);
+                    all.extend(events);
+                    buffer.sent.push_back(SentBatch {
+                        events: all,
+                        answer,
+                    });
+                }
             }
-            Sent::Dropped => {}
-            Sent::Stopped => return false,
+            Err(Sent::Stopped) => {
+                buffer.events = kept.unwrap_or_default();
+                return false;
+            }
+            Err(_) => {}
         }
+    }
+    set_accumulator_buffer_depth(ctx, 0.0);
+    // The snapshot has the batch until the reactor answers. A batch with no
+    // answer to come (no output, a refused boundary, no reactor) leaves it now.
+    if buffer.sent.is_empty() {
+        buffer.store(ctx).await;
     }
     // One emit_total + emit_duration per flush — operators see flush rate
     // and per-flush latency, while `cloacina_accumulator_buffer_depth` shows
@@ -1161,16 +1452,39 @@ enum Sent {
 /// shutdown signal ends the wait, so a reactor that takes nothing does not
 /// hold the accumulator (CLOACINA-T-1402). A failure goes to the log.
 async fn send_boundary<T: Serialize>(ctx: &AccumulatorContext, boundary: &T) -> Sent {
+    match until_shutdown(ctx, ctx.output.send(boundary)).await {
+        Ok(()) => Sent::Delivered,
+        Err(failed) => failed,
+    }
+}
+
+/// Sends a boundary as [`send_boundary`] does. Gives the waiter of
+/// [`BoundarySender::send_with_barrier`] when `with_answer` is true.
+async fn send_for_answer<T: Serialize>(
+    ctx: &AccumulatorContext,
+    boundary: &T,
+    with_answer: bool,
+) -> Result<Option<oneshot::Receiver<()>>, Sent> {
+    if !with_answer {
+        return until_shutdown(ctx, ctx.output.send(boundary))
+            .await
+            .map(|()| None);
+    }
+    until_shutdown(ctx, ctx.output.send_with_barrier(boundary)).await
+}
+
+/// Waits for a send, or for the shutdown signal.
+async fn until_shutdown<T>(
+    ctx: &AccumulatorContext,
+    send: impl Future<Output = Result<T, AccumulatorError>>,
+) -> Result<T, Sent> {
     let sent = tokio::select! {
         // The send first: a boundary that has room goes out at shutdown too.
         biased;
-        sent = ctx.output.send(boundary) => sent,
-        _ = shutdown_came(ctx.shutdown.clone()) => return Sent::Stopped,
+        sent = send => sent,
+        _ = shutdown_came(ctx.shutdown.clone()) => return Err(Sent::Stopped),
     };
-    match sent {
-        Ok(()) => Sent::Delivered,
-        Err(e) => send_failed(ctx, &e),
-    }
+    sent.map_err(|e| send_failed(ctx, &e))
 }
 
 /// Waits for the shutdown signal, or for the drop of its sender.

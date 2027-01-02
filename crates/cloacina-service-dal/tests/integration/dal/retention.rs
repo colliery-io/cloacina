@@ -317,3 +317,152 @@ async fn test_retention_removes_acked_outbox_rows_only() {
         db.close().await;
     }
 }
+
+/// CLOACINA-T-1788: nothing links a context when a runner lost its claim
+/// (0.15.0), or when the output of the last task took the place of the input of
+/// the run. The retention period of the run history applies to such a row.
+#[tokio::test]
+async fn test_retention_removes_contexts_that_nothing_links() {
+    for (backend, db) in crate::common::all().await {
+        let dal = db.dal();
+        let run = make_run(&dal).await;
+        let lost_claim = new_context(&dal).await;
+        dal.workflow_execution()
+            .update_final_context(run.execution, run.task_context)
+            .await
+            .unwrap();
+        let unlinked = [lost_claim, run.execution_context];
+
+        // Newer than the cutoff: they stay.
+        let past = UniversalTimestamp::from(Utc::now() - Duration::hours(1));
+        dal.retention()
+            .delete_finished_executions(past, 100, 10)
+            .await
+            .unwrap();
+        for id in unlinked {
+            assert!(context_exists(&dal, id).await, "[{backend}]");
+        }
+
+        // Older: they go, and the run that is not finished keeps its rows.
+        let future = UniversalTimestamp::from(Utc::now() + Duration::hours(1));
+        let (deleted, more) = dal
+            .retention()
+            .delete_finished_executions(future, 1, 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            deleted,
+            RunHistoryDeleted {
+                contexts: 2,
+                ..Default::default()
+            },
+            "[{backend}]"
+        );
+        assert!(!more, "[{backend}]");
+        for id in unlinked {
+            assert!(!context_exists(&dal, id).await, "[{backend}]");
+        }
+        assert!(context_exists(&dal, run.task_context).await, "[{backend}]");
+        db.close().await;
+    }
+}
+
+/// A runner saves the outputs of its tasks while retention runs, with a cutoff
+/// that makes each context old. No output is lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_retention_keeps_the_contexts_of_a_runner_that_saves() {
+    const TASKS: usize = 40;
+    for (backend, db) in crate::common::all().await {
+        let dal = db.dal();
+        let run = make_run(&dal).await;
+        let saver = tokio::spawn({
+            let dal = dal.clone();
+            async move {
+                for n in 0..TASKS {
+                    let task_name = format!("save-{n}");
+                    let task = NewTaskExecution {
+                        workflow_execution_id: run.execution,
+                        task_name: task_name.clone(),
+                        status: "Running".to_string(),
+                        attempt: 1,
+                        max_attempts: 1,
+                        trigger_rules: json!({"type": "Always"}).to_string(),
+                        task_configuration: json!({}).to_string(),
+                    };
+                    let task = dal.task_execution().create(task).await.unwrap().id;
+                    let mut output = Context::<serde_json::Value>::new();
+                    output.insert("n", json!(n)).unwrap();
+                    let context = dal.context().new_row(&output).unwrap().unwrap();
+                    let link = NewTaskExecutionMetadata {
+                        task_execution_id: task,
+                        workflow_execution_id: run.execution,
+                        task_name,
+                        context_id: Some(context.id),
+                        context_size_bytes: None,
+                    };
+                    let saved = dal
+                        .task_execution()
+                        .complete_with_output(link, Some(context), None, None)
+                        .await;
+                    assert!(saved.unwrap(), "[{backend}] the save of task {n}");
+                }
+            }
+        });
+        let future = UniversalTimestamp::from(Utc::now() + Duration::hours(1));
+        let mut passes = 0;
+        while !saver.is_finished() {
+            let (deleted, _) = dal
+                .retention()
+                .delete_finished_executions(future, 100, 10)
+                .await
+                .unwrap();
+            assert_eq!(deleted, RunHistoryDeleted::default(), "[{backend}]");
+            passes += 1;
+        }
+        saver.await.unwrap();
+        assert!(passes > 1, "[{backend}] retention ran during the saves");
+        let rows = dal.context().list::<serde_json::Value>(100, 0).await;
+        // The contexts of `make_run`, and one for each save.
+        assert_eq!(rows.unwrap().len(), 2 + TASKS, "[{backend}]");
+        db.close().await;
+    }
+}
+
+/// Retention looks at each column that refers to a context. A new reference
+/// fails this test: add it to `RetentionDAL` too.
+#[tokio::test]
+async fn test_retention_knows_each_reference_to_a_context() {
+    #[derive(diesel::QueryableByName)]
+    struct Reference {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        name: String,
+    }
+    for (backend, db) in crate::common::all().await {
+        let dal = db.dal();
+        let sql = if backend == "postgres" {
+            "SELECT c.conrelid::regclass::text || '.' || a.attname AS name \
+             FROM pg_constraint c \
+             JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey) \
+             WHERE c.contype = 'f' AND c.confrelid = 'contexts'::regclass ORDER BY 1"
+        } else {
+            "SELECT m.name || '.' || f.\"from\" AS name \
+             FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f \
+             WHERE m.type = 'table' AND f.\"table\" = 'contexts' ORDER BY 1"
+        };
+        let found: Vec<Reference> = cloacina::interact_on_backend!(dal, |conn| {
+            diesel::RunQueryDsl::load(diesel::sql_query(sql), conn)
+        })
+        .map_err(|e: diesel::result::Error| e)
+        .unwrap();
+        let found: Vec<&str> = found.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            found,
+            [
+                "task_execution_metadata.context_id",
+                "workflow_executions.context_id"
+            ],
+            "[{backend}]"
+        );
+        db.close().await;
+    }
+}

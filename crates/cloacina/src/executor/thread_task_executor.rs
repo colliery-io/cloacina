@@ -393,10 +393,13 @@ impl ThreadTaskExecutor {
             )
         })?;
         let Some(pin) = pin else {
-            return self
-                .runtime
-                .get_task(namespace)
-                .ok_or_else(|| format!("Task not found: {}", event.task_name));
+            return self.runtime.get_task(namespace).ok_or_else(|| {
+                format!(
+                    "Task not found: {}: {}",
+                    event.task_name,
+                    self.runtime.why_not_loaded(namespace)
+                )
+            });
         };
         if let Some(constructor) = self
             .runtime

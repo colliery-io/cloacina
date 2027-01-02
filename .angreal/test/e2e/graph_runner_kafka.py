@@ -167,11 +167,16 @@ def graph_runner_kafka():
         )
 
     # 4. The tests of the provider in the core crate, with this broker: the
-    # two commit modes (CLOACINA-T-1381), and the place in the consumer group
-    # that a stopped source gives up (CLOACINA-T-1402). No other job runs them
+    # two commit modes (CLOACINA-T-1381), the place in the consumer group that
+    # a stopped source gives up (CLOACINA-T-1402), and a rebalance with events
+    # that are not stored (CLOACINA-T-1794). No other job runs them
     # with a broker, so this lane does. CLOACINA_KAFKA_REQUIRED makes a
     # missing broker a failure, not a skip.
-    names = ["each_commit_mode_commits_as_it_says", "a_full_kafka_source_leaves_its_group_at_shutdown"]
+    names = [
+        "each_commit_mode_commits_as_it_says",
+        "a_full_kafka_source_leaves_its_group_at_shutdown",
+        "a_rebalance_gives_each_event_that_is_not_stored_to_the_new_owner",
+    ]
     done = subprocess.run(
         ["cargo", "test", "-p", "cloacina", "--features", "constructors-wasm",
          "--test", "constructor_provider_kafka_native", "--", *names, "--exact", "--nocapture"],
@@ -189,5 +194,6 @@ def graph_runner_kafka():
             print(f"  {line}")
     print("  ok: the commit modes `auto` and `after_stored` commit as they say")
     print("  ok: a stopped source behind a full accumulator leaves its consumer group")
+    print("  ok: a rebalance loses no event that is not stored")
 
     print_final_success("graph runner Kafka e2e passed")

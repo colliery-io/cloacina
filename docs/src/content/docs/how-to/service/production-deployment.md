@@ -132,6 +132,9 @@ What to know:
 - **The job deletes only finished executions** (Completed, Failed or
   Cancelled), with their task rows, contexts, events, pins and waiting
   outbox rows. It never touches a Pending, Running or Paused execution.
+- **The job also deletes contexts that no execution uses**, when they are older
+  than the period. An example is the input of an execution after its output took
+  its place. For each schema, a pass deletes at most 12,500 of them.
 - **The delete is final.** The API and the UI then do not show the
   execution. To keep history for an audit, make the period longer, or export
   the history before it expires.

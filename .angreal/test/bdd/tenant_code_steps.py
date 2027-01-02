@@ -862,7 +862,7 @@ def when_fire(world):
 @steps.then("the reactor has no owner and the firing does not run")
 def then_fire_waits(world):
     # The server takes the reactor from its dead agent at the sweep.
-    unassigned = wait(240, lambda: _reactor_health(world) == {"state": "unassigned"}, every=5)
+    unassigned = wait(240, lambda: (_reactor_health(world) or {}).get("state") == "unassigned", every=5)
     world.note(f"the reactor with no agent: {_reactor_health(world)}")
     assert unassigned, f"the reactor still has an owner 240 s after its agent left: {_reactor_health(world)}"
     time.sleep(20)

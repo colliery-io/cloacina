@@ -627,6 +627,48 @@ async fn test_declared_secrets_reach_dispatch() {
     assert_eq!(declared_secrets_of_document("not json"), None);
 }
 
+/// CLOACINA-T-1878: the poll triggers of a package come from its metadata
+/// document. A cron trigger, a superseded version and a package with no document
+/// give none.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn the_poll_triggers_come_from_the_active_versions() {
+    let dal = unique_dal().await;
+    let watch = serde_json::json!({"name": "watch"});
+    let nightly = serde_json::json!({"name": "nightly", "cron_expression": "0 0 * * *"});
+    for (name, triggers, superseded) in [
+        ("polls", Some(vec![&watch, &nightly]), false),
+        ("crons", Some(vec![&nightly]), false),
+        ("old", Some(vec![&watch]), true),
+        ("plain", None, false),
+    ] {
+        let id = store_built(&dal, name, "1.0.0", name, vec![1]).await;
+        set_superseded(&dal, id, superseded).await;
+        let document = triggers.map(|t| serde_json::json!({"triggers": t}).to_string());
+        let id = UniversalUuid(id);
+        crate::interact_on_backend!(dal, |conn| {
+            diesel::update(workflow_packages::table.filter(workflow_packages::id.eq(id)))
+                .set(workflow_packages::metadata_document.eq(document))
+                .execute(conn)
+        })
+        .unwrap();
+    }
+    let polls = dal.workflow_packages().poll_triggers_by_package().await;
+    let expected = vec![("polls".to_string(), vec!["watch".to_string()])];
+    assert_eq!(polls.unwrap(), expected);
+}
+
+/// CLOACINA-T-1878: a read of a build for dispatch asks for the length of the
+/// library, and not for its bytes.
+#[cfg(feature = "sqlite")]
+#[test]
+fn a_read_for_dispatch_does_not_ask_for_the_library() {
+    let query = workflow_packages::table.select(DispatchRow::as_select());
+    let sql = diesel::debug_query::<diesel::sqlite::Sqlite, _>(&query).to_string();
+    assert_eq!(sql.matches("compiled_data").count(), 1, "{sql}");
+    assert!(sql.contains("LENGTH(compiled_data)"), "{sql}");
+}
+
 /// CLOACINA-T-1201: the target of the primary build is the document's
 /// `target_triple`; a document with none, or no JSON, records none.
 #[test]

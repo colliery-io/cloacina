@@ -1,10 +1,10 @@
 """Helm e2e fixture (CLOACINA-T-1127): a pod at its memory limit.
 
 `work` prints one line with its host (the agent's pod). With `grow` true in
-the context it then fills 1 GiB in one step. Its pod has 512Mi, so the pod
-reaches its limit in well under the 250 ms between two memory reads of the
-agent, and the kernel acts first: it kills the worker, which has the highest
-OOM score. With `grow` false the task completes.
+the context it then fills 1 GiB. The lane lowers the limit of the kernel for
+the pod below the limit of the task, so the kernel acts before the agent: it
+kills the worker, which has the highest OOM score. With `grow` false the task
+completes.
 """
 from __future__ import annotations
 
