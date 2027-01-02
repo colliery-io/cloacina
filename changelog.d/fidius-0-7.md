@@ -1,7 +1,7 @@
 ### Changed (breaking)
 
 - **The `plugin_interface` goes from version 9 to version 10**
-  (CLOACINA-T-1734). Cloacina now uses fidius 0.7.0, and the fidius ABI goes
+  (CLOACINA-T-1734). Cloacina now uses fidius 0.7.1, and the fidius ABI goes
   from 600 to 700. No method of the interface changed. The result of
   `execute_task` got the keys that the task removed (CLOACINA-T-1723). An agent, a
   daemon and an embedded runner of this release load only libraries that a
@@ -38,7 +38,7 @@
   (CLOACINA-T-1734). A size in a PAX record was not counted, so an archive of
   less than 1 KiB could write more than the limit to the disk.
 - **An archive cannot put a file beside its package folder**
-  (CLOACINA-T-1734). fidius 0.7.0 refuses such an archive.
+  (CLOACINA-T-1734). fidius 0.7.1 refuses such an archive.
 
 ### Upgrade notes
 
@@ -66,6 +66,6 @@
   0.15 do not load on an agent of 0.16, and a build with one of them fails.
   Publish the package again after the provider has its release. The WASM
   providers `fs`, `http`, `pagerduty` and `slack` need no new release.
-- **Authors of a provider set each fidius crate to `=0.7.0`**
+- **Authors of a provider set each fidius crate to `=0.7.1`**
   (CLOACINA-T-1734), and `cloacina-macros` and `cloacina-constructor-contract`
   to `0.16`.

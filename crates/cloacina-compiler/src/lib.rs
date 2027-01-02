@@ -102,7 +102,7 @@ pub use sources::Handoff;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::database::Database;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use tokio_util::sync::CancellationToken;
@@ -221,7 +221,7 @@ async fn open_registry(
     config: &CompilerConfig,
     missing: schema_wait::MissingSchema,
     on_missing: impl FnOnce(),
-) -> Result<(Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>, Database)> {
+) -> Result<(Arc<WorkflowRegistryImpl<PackageBlobStore>>, Database)> {
     // Registry is shared between the build loop and the /v1/status endpoint.
     // CLOACINA-T-0779: a tenant-scoped compiler binds to that tenant's Postgres
     // schema (build isolation — it claims/builds ONLY that tenant's packages).
@@ -269,7 +269,7 @@ async fn open_registry(
     schema_wait::wait_for_schema(&database, &schema_wait::WaitSettings::default())
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
-    let storage = UnifiedRegistryStorage::new(database.clone());
+    let storage = PackageBlobStore::new(database.clone());
     // CLOACINA-T-0780: a per-target compiler needs a DAL handle for the scan-and-fill
     // (the registry move below consumes `database`).
     let db_for_target = database.clone();

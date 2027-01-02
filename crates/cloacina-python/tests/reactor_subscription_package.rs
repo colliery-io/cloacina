@@ -25,13 +25,13 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::registry::package_description::PackageDescription;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina::registry::{PackageLoadMode, ReconcilerConfig, RegistryReconciler};
 use cloacina::runner::DalReactorSubscriptionRegistrar;
 
-type Registry = WorkflowRegistryImpl<UnifiedRegistryStorage>;
+type Registry = WorkflowRegistryImpl<PackageBlobStore>;
 
 const MODULE: &str = r#"import cloaca
 
@@ -90,8 +90,7 @@ async fn a_packaged_python_subscription_gets_its_row_at_load() {
 
     let db = cloacina::database::test_database().await;
     let mut registry =
-        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone())
-            .expect("registry");
+        WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone()).expect("registry");
     let id = registry
         .register_workflow_package(archive)
         .await

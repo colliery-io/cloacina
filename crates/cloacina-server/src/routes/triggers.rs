@@ -32,7 +32,7 @@ use cloacina_api_types::{
     TriggerExecution, TriggerPauseResponse, TriggerScheduleInfo, TriggerScheduleSummary,
 };
 
-use cloacina::dal::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::database::universal_types::UniversalUuid;
 use cloacina::executor::{WorkflowExecutionError, WorkflowExecutor};
 use cloacina::models::schedule::Schedule;
@@ -475,7 +475,7 @@ pub async fn fire_trigger(
     // trigger's primary `on` workflow, so subscriptions — which may live in other
     // packages — are resolved from the registry's workflow metadata.
     let registry = {
-        let storage = UnifiedRegistryStorage::new(tenant_db.clone());
+        let storage = PackageBlobStore::new(tenant_db.clone());
         WorkflowRegistryImpl::new(storage, tenant_db.clone()).ok()
     };
     let mut subscribers: Vec<String> = match &registry {
@@ -706,7 +706,7 @@ async fn paused_among(tenant_db: &cloacina::Database, workflows: &[String]) -> V
 /// wins). A workflow whose params the function cannot resolve adds nothing.
 /// Thus the result is best effort.
 async fn trigger_declared_slots(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     workflows: &[String],
 ) -> Vec<InputSlot> {
     let mut seen = std::collections::HashSet::new();
@@ -764,7 +764,7 @@ pub async fn get_trigger_interface(
 
     // Subscribers = workflows that list this trigger in `#[workflow(triggers=[…])]`
     // (CLOACINA-T-0777), the same fan-out set `fire_trigger` uses.
-    let storage = UnifiedRegistryStorage::new(tenant_db.clone());
+    let storage = PackageBlobStore::new(tenant_db.clone());
     let slots = match WorkflowRegistryImpl::new(storage, tenant_db) {
         Ok(registry) => {
             let workflows = registry

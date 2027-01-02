@@ -26,8 +26,8 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use crate::dal::DAL;
-use crate::dal::FilesystemRegistryStorage;
-use crate::dal::UnifiedRegistryStorage;
+use crate::dal::FileBlobStore;
+use crate::dal::PackageBlobStore;
 use crate::executor::workflow_executor::WorkflowExecutionError;
 use crate::registry::traits::WorkflowRegistry;
 use crate::registry::{RegistryReconciler, WorkflowRegistryImpl};
@@ -211,6 +211,16 @@ impl DefaultRunner {
         // mode, in process unless the server says otherwise.
         let reconciler_config = self.config.reconciler_config();
 
+        // An upload to the registry of the runner counts the same keys as a load.
+        let author_trust = crate::security::AuthorTrust {
+            org_ids: reconciler_config.signature_org_ids(),
+            database: reconciler_config
+                .signature_trust_database
+                .clone()
+                .unwrap_or_else(|| self.database.clone()),
+            required: reconciler_config.require_signatures,
+        };
+
         // CLOACINA-T-1748: the cancel after a revoke tells the executor.
         let dispatcher = self.scheduler.dispatcher();
 
@@ -222,20 +232,21 @@ impl DefaultRunner {
                     .map(|p| p.to_path_buf())
                     .unwrap_or_else(|| std::env::temp_dir().join("cloacina_registry"));
 
-                match FilesystemRegistryStorage::new(storage_path) {
-                    Ok(storage) => WorkflowRegistryImpl::new(storage, self.database.clone())
-                        .map(|registry| registry.with_dispatcher(dispatcher))
-                        .map(|registry| Arc::new(registry) as Arc<dyn WorkflowRegistry>)
-                        .map_err(|e| {
-                            format!("Failed to create filesystem workflow registry: {}", e)
-                        }),
-                    Err(e) => Err(format!("Failed to create filesystem storage: {}", e)),
-                }
+                let storage = FileBlobStore::new(storage_path);
+                WorkflowRegistryImpl::new(storage, self.database.clone())
+                    .map(|registry| {
+                        let registry = registry.with_dispatcher(dispatcher);
+                        Arc::new(registry.author_trust(author_trust)) as Arc<dyn WorkflowRegistry>
+                    })
+                    .map_err(|e| format!("Failed to create filesystem workflow registry: {}", e))
             }
             "sqlite" | "postgres" | "database" => {
                 let dal = DAL::new(self.database.clone());
-                let storage = UnifiedRegistryStorage::new(self.database.clone());
-                let registry_dal = dal.workflow_registry(storage).with_dispatcher(dispatcher);
+                let storage = PackageBlobStore::new(self.database.clone());
+                let registry_dal = dal
+                    .workflow_registry(storage)
+                    .with_dispatcher(dispatcher)
+                    .author_trust(author_trust);
                 Ok(Arc::new(registry_dal) as Arc<dyn WorkflowRegistry>)
             }
             backend => Err(format!(

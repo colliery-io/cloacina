@@ -21,6 +21,7 @@ use diesel::prelude::*;
 use uuid::Uuid;
 
 use super::WorkflowRegistryImpl;
+use crate::dal::unified::package_catalog::CatalogRows;
 use crate::registry::error::RegistryError;
 use crate::registry::traits::RegistryStorage;
 use crate::registry::types::{WorkflowMetadata, WorkflowTaskNode};
@@ -47,6 +48,8 @@ pub struct InspectedPackage {
     pub load: LoadState,
     /// CLOACINA-T-1372: where the package came from.
     pub source: Option<cloacina_api_types::PackageSource>,
+    /// The SHA-256 of the archive.
+    pub content_hash: String,
 }
 
 /// One stored version of a package, for the versions list (CLOACINA-T-1018).
@@ -124,8 +127,8 @@ pub enum PackageVersionDelete {
     Removed {
         /// The IDs of the removed package rows.
         package_ids: Vec<Uuid>,
-        /// The `registry_id` of each removed row: the storage key of its archive.
-        registry_ids: Vec<Uuid>,
+        /// The `content_hash` of each removed row: the SHA-256 of its archive.
+        content_hashes: Vec<String>,
     },
     /// No row of the name and version is in service or waits for a build.
     NotFound,
@@ -261,7 +264,7 @@ const SKIPPED_WHILE_BUILDING: &str =
 /// (CLOACINA-T-1173). `made_active`: the newer version became active (an
 /// activation, or a new publish of the active version). It is not a new
 /// candidate.
-fn skipped_before_build(newer_version: &str, made_active: bool) -> String {
+pub(super) fn skipped_before_build(newer_version: &str, made_active: bool) -> String {
     if made_active {
         format!("superseded by version {newer_version} (made active) before it was built")
     } else {
@@ -284,7 +287,8 @@ macro_rules! skip_pending {
         )
         .set((
             workflow_packages::superseded.eq(UniversalBool(true)),
-            workflow_packages::build_status.eq(BUILD_SKIPPED),
+            workflow_packages::build_status
+                .eq($crate::registry::workflow_registry::database::BUILD_SKIPPED),
             workflow_packages::build_error.eq(Some($reason.to_string())),
             workflow_packages::updated_at.eq($now),
         ))
@@ -314,6 +318,68 @@ macro_rules! copy_pause {
                 workflow_packages::paused_at.eq(paused_at),
             ))
             .execute($conn)?;
+    }};
+}
+
+/// Inserts the row `$row` of a new version as a candidate, on the connection of
+/// a transaction of either backend (CLOACINA-T-1018).
+///
+/// - The earlier candidates of the package (not superseded, not built) end: a
+///   newer upload replaces an upload that is not in service. One that waits for
+///   its build ends `skipped`, with this version in `build_error`
+///   (CLOACINA-T-1173).
+/// - The version in service does not change until the build of the new one
+///   succeeds. When the build fails, it stays in service.
+/// - The new row takes the paused flag of the version in service. The swap after
+///   the build takes it again: an operator can resume the workflow during the
+///   build (CLOACINA-T-1698).
+///
+/// The partial unique index `(package_name) WHERE NOT superseded AND
+/// build_status = 'success'` keeps at most one active row for each name.
+macro_rules! insert_candidate_row {
+    ($conn:expr, $row:expr) => {{
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::{UniversalBool, UniversalUuid};
+        let row: &crate::dal::unified::models::NewUnifiedWorkflowPackage = $row;
+        let live = workflow_packages::table
+            .filter(workflow_packages::package_name.eq(&row.package_name))
+            .filter(workflow_packages::superseded.eq(UniversalBool(false)));
+        // A no-change write first: it locks the rows before the read.
+        diesel::update(live)
+            .set(workflow_packages::updated_at.eq(workflow_packages::updated_at))
+            .execute($conn)?;
+        // The row whose pause the new version takes: the active one. A package
+        // that is built again for a new plugin interface has none for that
+        // time, but its row can be paused.
+        let live_rows: Vec<(UniversalUuid, String, UniversalBool)> = live
+            .select((
+                workflow_packages::id,
+                workflow_packages::build_status,
+                workflow_packages::paused,
+            ))
+            .load($conn)?;
+        let replaced = live_rows
+            .iter()
+            .find(|(_, status, _)| status == "success")
+            .or_else(|| live_rows.iter().find(|(_, _, paused)| paused.is_true()))
+            .map(|(id, _, _)| *id);
+        let reason = $crate::registry::workflow_registry::database::skipped_before_build(
+            &row.version,
+            false,
+        );
+        skip_pending!($conn, &row.package_name, &reason, row.updated_at)?;
+        diesel::update(live.filter(workflow_packages::build_status.ne("success")))
+            .set((
+                workflow_packages::superseded.eq(UniversalBool(true)),
+                workflow_packages::updated_at.eq(row.updated_at),
+            ))
+            .execute($conn)?;
+        diesel::insert_into(workflow_packages::table)
+            .values(row)
+            .execute($conn)?;
+        if let Some(replaced) = replaced {
+            copy_pause!($conn, replaced, row.id);
+        }
     }};
 }
 
@@ -384,6 +450,7 @@ fn inspected(
             load_error: record.load_error,
         },
         source: package_metadata.source.clone(),
+        content_hash: record.content_hash,
     })
 }
 
@@ -392,7 +459,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// The `interact_on_backend!` macro (COLLIERY-I-0134) then takes a pooled
     /// connection of the live backend. `DAL::new` only clones the `Database`
     /// (a pool handle on an `Arc`), so each call is cheap.
-    fn dal(&self) -> crate::dal::unified::DAL {
+    pub(super) fn dal(&self) -> crate::dal::unified::DAL {
         crate::dal::unified::DAL::new(self.database.clone())
     }
 
@@ -465,18 +532,15 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///
     /// It reads only rows with `superseded = false AND build_status = 'success'`.
     /// Thus the reconciler does not see pending, building or failed rows.
-    /// Returns the `registry_id` (the key of the source archive), the decoded
-    /// package metadata and the compiled cdylib bytes. The bytes are `None`
-    /// for a package that is only Python.
+    /// Returns the row and its decoded package metadata.
     pub(super) async fn get_package_metadata(
         &self,
         package_name: &str,
         version: &str,
     ) -> Result<
         Option<(
-            String,
+            crate::dal::unified::models::UnifiedWorkflowPackage,
             crate::registry::loader::package_loader::PackageMetadata,
-            Option<Vec<u8>>,
         )>,
         RegistryError,
     > {
@@ -505,8 +569,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         if let Some(record) = package_record {
             let metadata: crate::registry::loader::package_loader::PackageMetadata =
                 serde_json::from_str(&record.metadata).map_err(RegistryError::Serialization)?;
-            let compiled = record.compiled_data.map(|b| b.into_inner());
-            Ok(Some((record.registry_id.0.to_string(), metadata, compiled)))
+            Ok(Some((record, metadata)))
         } else {
             Ok(None)
         }
@@ -611,7 +674,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         use crate::database::schema::unified::workflow_packages;
         use crate::database::universal_types::{UniversalBool, UniversalUuid};
 
-        type Row = (UniversalUuid, UniversalUuid, String, UniversalBool);
+        // The id, the registry id, the status, `superseded` and the hash.
+        type Row = (UniversalUuid, UniversalUuid, String, UniversalBool, String);
 
         fn decide(rows: &[Row]) -> Option<PackageVersionDelete> {
             let live: Vec<&Row> = rows.iter().filter(|r| !r.3.is_true()).collect();
@@ -627,7 +691,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         fn removed(rows: Vec<Row>) -> PackageVersionDelete {
             PackageVersionDelete::Removed {
                 package_ids: rows.iter().map(|r| r.0.0).collect(),
-                registry_ids: rows.iter().map(|r| r.1.0).collect(),
+                content_hashes: rows.into_iter().map(|r| r.4).collect(),
             }
         }
 
@@ -680,6 +744,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                         .filter(workflow_packages::version.eq($version)),
                 )
                 .execute($tx)?;
+                let archives: Vec<UniversalUuid> = $rows.iter().map(|r| r.1).collect();
+                $tx.delete_version($package_name, $version, &archives)?;
                 Ok(Ok(removed($rows)))
             }};
         }
@@ -707,6 +773,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                                 workflow_packages::registry_id,
                                 workflow_packages::build_status,
                                 workflow_packages::superseded,
+                                workflow_packages::content_hash,
                             ))
                             .for_update()
                             .load(tx)?;
@@ -735,6 +802,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                                 workflow_packages::registry_id,
                                 workflow_packages::build_status,
                                 workflow_packages::superseded,
+                                workflow_packages::content_hash,
                             ))
                             .load(tx)?;
                         if let Some(outcome) = decide(&rows) {
@@ -761,9 +829,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// package, by ID.
     ///
     /// It reads only rows with `superseded = false AND build_status = 'success'`.
-    /// Returns the `registry_id` (the key of the source archive), the decoded
-    /// metadata and the compiled cdylib bytes (`None` for a package that is
-    /// only Python).
+    /// Returns the `content_hash` (the SHA-256 of the source archive), the
+    /// decoded metadata and the compiled cdylib bytes (`None` for a package that
+    /// is only Python).
     pub(super) async fn get_package_metadata_by_id(
         &self,
         package_id: Uuid,
@@ -827,42 +895,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 workflow_triggers: package_metadata.workflow_triggers.clone(),
             };
 
-            Ok(Some((
-                record.registry_id.0.to_string(),
-                workflow_metadata,
-                compiled,
-            )))
+            Ok(Some((record.content_hash, workflow_metadata, compiled)))
         } else {
             Ok(None)
         }
-    }
-
-    /// The live rows of `name` (not superseded): the active row
-    /// (`build_status = 'success'`) and the candidates (pending, building or
-    /// failed). Returns `(id, content_hash, build_status)` for each row
-    /// (CLOACINA-T-1018).
-    pub(super) async fn get_live_rows_by_name(
-        &self,
-        package_name: &str,
-    ) -> Result<Vec<(Uuid, String, String)>, RegistryError> {
-        use crate::database::schema::unified::workflow_packages;
-        use crate::database::universal_types::{UniversalBool, UniversalUuid};
-
-        let name = package_name.to_string();
-        let dal = self.dal();
-        let rows: Vec<(UniversalUuid, String, String)> = crate::interact_on_backend!(dal, |conn| {
-            workflow_packages::table
-                .filter(workflow_packages::package_name.eq(&name))
-                .filter(workflow_packages::superseded.eq(UniversalBool(false)))
-                .select((
-                    workflow_packages::id,
-                    workflow_packages::content_hash,
-                    workflow_packages::build_status,
-                ))
-                .load(conn)
-        })
-        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
-        Ok(rows.into_iter().map(|(id, h, st)| (id.0, h, st)).collect())
     }
 
     /// Marks the candidates of `name` (not superseded, not built) as
@@ -902,142 +938,26 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// Inserts an uploaded package as a candidate. Returns the UUID of the new
-    /// package.
-    ///
-    /// One transaction (CLOACINA-T-1018):
-    /// - The method marks the earlier candidates of the name (not superseded,
-    ///   not built) as superseded. A newer upload replaces an upload that is
-    ///   not in service. A candidate that waits for its build (`pending`) ends
-    ///   `skipped`, with this version in `build_error` (CLOACINA-T-1173).
-    /// - The method inserts the new row as `pending`. The active row does NOT
-    ///   change. It stays in service until
-    ///   [`Self::mark_build_success_with_docs`] swaps the two. When the build
-    ///   fails, it stays in service.
-    ///
-    /// The new row takes the paused flag of the active row. The swap takes it
-    /// again: an operator can resume the workflow during the build
-    /// (CLOACINA-T-1698).
-    ///
-    /// With `prebuilt` (reuse of an artifact by content hash, CLOACINA-T-0523), the
-    /// new row starts as `success`. The swap then happens here: the method
-    /// marks the active row as superseded in the same transaction.
-    ///
-    /// The partial unique index `(package_name) WHERE NOT superseded AND
-    /// build_status = 'success'` keeps at most one active row for each name.
-    ///
-    /// `build_limits`: the `[metadata.build]` of the package as JSON
-    /// (CLOACINA-T-1485), or `None`.
+    /// Inserts `row` as a candidate, as an upload does. An upload also writes
+    /// the catalog, see `publish_package`.
+    #[cfg(test)]
     pub(super) async fn insert_candidate(
         &self,
         registry_id: &str,
         package_metadata: &crate::registry::loader::package_loader::PackageMetadata,
         content_hash: &str,
-        prebuilt: Option<Vec<u8>>,
         build_limits: Option<String>,
     ) -> Result<Uuid, RegistryError> {
-        use crate::dal::unified::models::NewUnifiedWorkflowPackage;
-        use crate::database::schema::unified::workflow_packages;
-        use crate::database::universal_types::{
-            UniversalBinary, UniversalBool, UniversalTimestamp, UniversalUuid,
-        };
-
-        let registry_uuid = Uuid::parse_str(registry_id).map_err(RegistryError::InvalidUuid)?;
-        let metadata =
-            serde_json::to_string(package_metadata).map_err(RegistryError::Serialization)?;
-        let storage_type = self.storage.storage_type();
-        let new_id = UniversalUuid::new_v4();
-        let now = UniversalTimestamp::now();
-
-        let born_active = prebuilt.is_some();
-        let (build_status, compiled_data, compiled_at) = match prebuilt {
-            Some(bytes) => (
-                "success".to_string(),
-                Some(UniversalBinary::new(bytes)),
-                Some(now),
-            ),
-            None => ("pending".to_string(), None, None),
-        };
-
-        let new_row = NewUnifiedWorkflowPackage {
-            id: new_id,
-            registry_id: UniversalUuid(registry_uuid),
-            package_name: package_metadata.package_name.clone(),
-            version: package_metadata.version.clone(),
-            description: package_metadata.description.clone(),
-            author: package_metadata.author.clone(),
-            metadata,
-            storage_type: storage_type.as_str().to_string(),
-            created_at: now,
-            updated_at: now,
-            tenant_id: None,
-            content_hash: content_hash.to_string(),
-            superseded: UniversalBool(false),
-            compiled_data,
-            build_status,
-            build_error: None,
-            build_claimed_at: None,
-            compiled_at,
-            build_limits,
-        };
-
-        let pkg_name = package_metadata.package_name.clone();
-        let pkg_version = package_metadata.version.clone();
-        let name_in_tx = pkg_name.clone();
-        let skip_reason = skipped_before_build(&pkg_version, false);
-
+        let mut row = self.candidate(package_metadata, content_hash, build_limits)?;
+        row.registry_id =
+            crate::UniversalUuid(Uuid::parse_str(registry_id).map_err(RegistryError::InvalidUuid)?);
+        let id = row.id.0;
+        let (name, version) = (row.package_name.clone(), row.version.clone());
         let dal = self.dal();
         crate::interact_on_backend!(dal, |conn| {
             conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
-                let live = workflow_packages::table
-                    .filter(workflow_packages::package_name.eq(&name_in_tx))
-                    .filter(workflow_packages::superseded.eq(UniversalBool(false)));
-                // A no-change write first: it locks the rows before the read.
-                diesel::update(live)
-                    .set(workflow_packages::updated_at.eq(workflow_packages::updated_at))
-                    .execute(tx)?;
-                // The row whose pause the new version takes: the active one. A
-                // package that is built again for a new plugin interface has
-                // none for that time, but its row can be paused.
-                let live_rows: Vec<(UniversalUuid, String, UniversalBool)> = live
-                    .select((
-                        workflow_packages::id,
-                        workflow_packages::build_status,
-                        workflow_packages::paused,
-                    ))
-                    .load(tx)?;
-                let replaced = live_rows
-                    .iter()
-                    .find(|(_, status, _)| status == "success")
-                    .or_else(|| live_rows.iter().find(|(_, _, paused)| paused.is_true()))
-                    .map(|(id, _, _)| *id);
-                // CLOACINA-T-1173: a candidate that waits for its build is
-                // never built once superseded: it ends `skipped`.
-                skip_pending!(tx, &name_in_tx, &skip_reason, now)?;
-                if born_active {
-                    // Already built: this row is active at once, so every
-                    // other live row of the name is retired.
-                    diesel::update(live)
-                        .set((
-                            workflow_packages::superseded.eq(UniversalBool(true)),
-                            workflow_packages::updated_at.eq(now),
-                        ))
-                        .execute(tx)?;
-                } else {
-                    diesel::update(live.filter(workflow_packages::build_status.ne("success")))
-                        .set((
-                            workflow_packages::superseded.eq(UniversalBool(true)),
-                            workflow_packages::updated_at.eq(now),
-                        ))
-                        .execute(tx)?;
-                }
-                diesel::insert_into(workflow_packages::table)
-                    .values(&new_row)
-                    .execute(tx)?;
-                if let Some(replaced) = replaced {
-                    copy_pause!(tx, replaced, new_id);
-                }
-                Ok(new_id.0)
+                insert_candidate_row!(tx, &row);
+                Ok(())
             })
         })
         .map_err(|e| match e {
@@ -1045,11 +965,12 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 diesel::result::DatabaseErrorKind::UniqueViolation,
                 _,
             ) => RegistryError::PackageExists {
-                package_name: pkg_name.clone(),
-                version: pkg_version.clone(),
+                package_name: name,
+                version,
             },
-            _ => RegistryError::Database(format!("Database error: {}", e)),
-        })
+            e => RegistryError::Database(format!("Database error: {e}")),
+        })?;
+        Ok(id)
     }
 
     /// Every stored version of `package_name`, newest upload first, with its
@@ -3546,33 +3467,6 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         })
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
         Ok(n)
-    }
-
-    /// Finds the most recent compiled artifact for `content_hash`, in all
-    /// rows, also the superseded ones. Returns `(row_id, compiled_bytes)`
-    /// when one exists. The upload path uses it to skip the build queue when
-    /// an identical artifact exists already.
-    pub(super) async fn find_success_by_hash(
-        &self,
-        hash: &str,
-    ) -> Result<Option<(Uuid, Vec<u8>)>, RegistryError> {
-        use crate::dal::unified::models::UnifiedWorkflowPackage;
-        use crate::database::schema::unified::workflow_packages;
-
-        let hash = hash.to_string();
-        let dal = self.dal();
-        let record: Option<UnifiedWorkflowPackage> = crate::interact_on_backend!(dal, |conn| {
-            use diesel::prelude::*;
-            workflow_packages::table
-                .filter(workflow_packages::content_hash.eq(&hash))
-                .filter(workflow_packages::build_status.eq("success"))
-                .filter(workflow_packages::compiled_data.is_not_null())
-                .order(workflow_packages::compiled_at.desc())
-                .first::<UnifiedWorkflowPackage>(conn)
-                .optional()
-        })
-        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
-        Ok(record.and_then(|r| r.compiled_data.map(|b| (r.id.0, b.into_inner()))))
     }
 
     /// The summary telemetry for the `/v1/status` endpoint of the compiler

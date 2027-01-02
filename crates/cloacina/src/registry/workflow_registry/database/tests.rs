@@ -17,14 +17,14 @@
 //! The unit tests of `database`.
 
 use super::*;
-use crate::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use crate::dal::PackageBlobStore;
 use crate::database::Database;
 use crate::registry::loader::package_loader::{PackageMetadata, TaskMetadata};
 
 #[cfg(feature = "sqlite")]
-async fn create_test_registry() -> WorkflowRegistryImpl<UnifiedRegistryStorage> {
+async fn create_test_registry() -> WorkflowRegistryImpl<PackageBlobStore> {
     let db = crate::database::test_database().await;
-    let storage = UnifiedRegistryStorage::new(db.clone());
+    let storage = PackageBlobStore::new(db.clone());
     WorkflowRegistryImpl::new(storage, db).unwrap()
 }
 
@@ -70,7 +70,7 @@ async fn test_get_compiled_data_for_target_is_version_and_triple_scoped() {
     use crate::registry::traits::WorkflowRegistry as _;
 
     let db = crate::database::test_database().await;
-    let storage = UnifiedRegistryStorage::new(db.clone());
+    let storage = PackageBlobStore::new(db.clone());
     let registry = WorkflowRegistryImpl::new(storage, db.clone()).unwrap();
 
     // A success package whose PRIMARY build is the compiler host's arch.
@@ -163,8 +163,8 @@ async fn test_store_and_get_package_metadata() {
         .await
         .unwrap();
     assert!(result.is_some());
-    let (reg_id, retrieved, _compiled) = result.unwrap();
-    assert_eq!(reg_id, registry_id);
+    let (row, retrieved) = result.unwrap();
+    assert_eq!(row.registry_id.to_string(), registry_id);
     assert_eq!(retrieved.package_name, "reg-pkg");
     assert_eq!(retrieved.version, "1.0.0");
 }
@@ -218,7 +218,7 @@ async fn test_python_task_docs_survive_load_time_task_rewrite() {
         .await
         .unwrap();
 
-    let (_, retrieved, _) = registry
+    let (_, retrieved) = registry
         .get_package_metadata("py-docs-pkg", "1.0.0")
         .await
         .unwrap()
@@ -285,7 +285,7 @@ async fn test_python_vendor_sets_survive_build_success_and_load() {
         .await
         .unwrap();
 
-    let (_, retrieved, _) = registry
+    let (_, retrieved) = registry
         .get_package_metadata("py-lock-pkg", "1.0.0")
         .await
         .unwrap()
@@ -627,7 +627,7 @@ async fn test_delete_nonexistent_does_not_error() {
 /// Test helper: uploads a candidate and runs its build to `success`.
 #[cfg(feature = "sqlite")]
 async fn upload_and_build(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     name: &str,
     version: &str,
     hash: &str,
@@ -637,7 +637,6 @@ async fn upload_and_build(
             &Uuid::new_v4().to_string(),
             &sample_metadata(name, version),
             hash,
-            None,
             None,
         )
         .await
@@ -651,7 +650,7 @@ async fn upload_and_build(
 /// Test helper: `(superseded, build_status)` of a row, read with no filter.
 #[cfg(feature = "sqlite")]
 async fn row_state(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     name: &str,
     id: Uuid,
 ) -> (bool, String) {
@@ -668,7 +667,7 @@ async fn row_state(
 /// Test helper: `build_error` of a row, read with no filter.
 #[cfg(feature = "sqlite")]
 async fn build_error_of(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     name: &str,
     id: Uuid,
 ) -> Option<String> {
@@ -685,7 +684,7 @@ async fn build_error_of(
 /// Test helper: `load_error` of a row, read with no filter.
 #[cfg(feature = "sqlite")]
 async fn load_error_of(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     name: &str,
     id: Uuid,
 ) -> Option<String> {
@@ -776,7 +775,6 @@ async fn a_version_superseded_before_its_build_ends_skipped() {
             &sample_metadata("pkg-s", "0.1.1"),
             "hash-s2",
             None,
-            None,
         )
         .await
         .unwrap();
@@ -786,7 +784,6 @@ async fn a_version_superseded_before_its_build_ends_skipped() {
             &Uuid::new_v4().to_string(),
             &sample_metadata("pkg-s", "0.1.2"),
             "hash-s3",
-            None,
             None,
         )
         .await
@@ -814,48 +811,6 @@ async fn a_version_superseded_before_its_build_ends_skipped() {
     assert!(registry.claim_next_build().await.unwrap().is_none());
 }
 
-/// CLOACINA-T-1173: a publish of bytes with an earlier build (reuse by
-/// content hash, active at once) replaces the waiting candidate. That
-/// candidate also ends `skipped`.
-#[cfg(feature = "sqlite")]
-#[tokio::test]
-async fn a_prebuilt_publish_skips_the_waiting_candidate() {
-    let registry = create_test_registry().await;
-    let _id_v1 = upload_and_build(&registry, "pkg-p", "1", "hash-p1").await;
-    let id_v2 = registry
-        .insert_candidate(
-            &Uuid::new_v4().to_string(),
-            &sample_metadata("pkg-p", "2"),
-            "hash-p2",
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-    let id_v3 = registry
-        .insert_candidate(
-            &Uuid::new_v4().to_string(),
-            &sample_metadata("pkg-p", "3"),
-            "hash-p1",
-            Some(Vec::new()),
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        row_state(&registry, "pkg-p", id_v2).await,
-        (true, BUILD_SKIPPED.to_string())
-    );
-    assert_eq!(
-        build_error_of(&registry, "pkg-p", id_v2).await.as_deref(),
-        Some("superseded by version 3 before it was built")
-    );
-    assert_eq!(
-        row_state(&registry, "pkg-p", id_v3).await,
-        (false, "success".into())
-    );
-}
-
 /// CLOACINA-T-1173: the stale sweeper puts a live build back to
 /// `pending`, and ends a superseded one `skipped`.
 #[cfg(feature = "sqlite")]
@@ -868,7 +823,6 @@ async fn the_sweeper_ends_a_superseded_stale_build_skipped() {
             &sample_metadata("pkg-w", "1"),
             "hash-w1",
             None,
-            None,
         )
         .await
         .unwrap();
@@ -879,7 +833,6 @@ async fn the_sweeper_ends_a_superseded_stale_build_skipped() {
             &Uuid::new_v4().to_string(),
             &sample_metadata("pkg-w", "2"),
             "hash-w2",
-            None,
             None,
         )
         .await
@@ -914,15 +867,14 @@ async fn test_insert_candidate_fresh_name() {
     let meta = sample_metadata("pkg-a", "1");
 
     let pkg_id = registry
-        .insert_candidate(&reg_id, &meta, "hash-v1", None, None)
+        .insert_candidate(&reg_id, &meta, "hash-v1", None)
         .await
         .unwrap();
 
-    let live = registry.get_live_rows_by_name("pkg-a").await.unwrap();
+    let live = registry.list_package_versions("pkg-a").await.unwrap();
     assert_eq!(live.len(), 1);
-    assert_eq!(live[0].0, pkg_id);
-    assert_eq!(live[0].1, "hash-v1");
-    assert_eq!(live[0].2, "pending");
+    assert_eq!(live[0].id, pkg_id);
+    assert_eq!(live[0].build_status, "pending");
     // A candidate is not in service.
     assert!(registry.list_all_packages().await.unwrap().is_empty());
 }
@@ -941,7 +893,6 @@ async fn a_package_with_no_version_in_service_is_listed_with_its_state() {
             &sample_metadata("pkg-first", "1"),
             "hash-first",
             None,
-            None,
         )
         .await
         .unwrap();
@@ -950,7 +901,6 @@ async fn a_package_with_no_version_in_service_is_listed_with_its_state() {
             &Uuid::new_v4().to_string(),
             &sample_metadata("pkg-live", "2"),
             "hash-live-2",
-            None,
             None,
         )
         .await
@@ -1036,7 +986,6 @@ async fn the_in_process_path_asks_for_one_rebuild_per_interface_then_marks() {
             &sample_metadata("iface-pkg", "2"),
             "hash-iface-2",
             None,
-            None,
         )
         .await
         .unwrap();
@@ -1063,7 +1012,6 @@ async fn test_old_version_stays_active_until_new_build_succeeds() {
             &Uuid::new_v4().to_string(),
             &sample_metadata("pkg-b", "2"),
             "hash-v2",
-            None,
             None,
         )
         .await
@@ -1155,7 +1103,6 @@ async fn test_failed_build_leaves_old_version_active() {
             &sample_metadata("pkg-f", "2"),
             "hash-v2",
             None,
-            None,
         )
         .await
         .unwrap();
@@ -1217,7 +1164,6 @@ async fn test_newer_upload_abandons_candidate_and_its_late_build() {
             &sample_metadata("pkg-n", "2"),
             "hash-v2",
             None,
-            None,
         )
         .await
         .unwrap();
@@ -1232,7 +1178,6 @@ async fn test_newer_upload_abandons_candidate_and_its_late_build() {
             &Uuid::new_v4().to_string(),
             &sample_metadata("pkg-n", "3"),
             "hash-v3",
-            None,
             None,
         )
         .await
@@ -1319,7 +1264,6 @@ async fn test_partial_unique_rejects_second_active_for_same_name() {
             &sample_metadata("pkg-c", "2"),
             "hash-other",
             None,
-            None,
         )
         .await
         .expect_err("version numbers are single-use");
@@ -1345,7 +1289,6 @@ async fn test_packages_holding_workflow() {
                     &Uuid::new_v4().to_string(),
                     &metadata,
                     &format!("hash-{package}-{version}"),
-                    None,
                     None,
                 )
                 .await
@@ -1400,7 +1343,6 @@ async fn test_list_versions_and_activate_earlier_version() {
             &Uuid::new_v4().to_string(),
             &sample_metadata("pkg-r", "3"),
             "hash-v3",
-            None,
             None,
         )
         .await
@@ -1506,7 +1448,6 @@ async fn a_return_to_the_earlier_version_retires_the_failed_one_with_its_reason(
             &Uuid::new_v4().to_string(),
             &sample_metadata("pkg-b", "3"),
             "hash-v3",
-            None,
             None,
         )
         .await
@@ -1635,10 +1576,7 @@ async fn a_return_to_the_earlier_version_after_a_refused_load() {
 
 /// Runs statements on the SQLite database of the registry.
 #[cfg(feature = "sqlite")]
-async fn sqlite_batch(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
-    statements: &'static str,
-) {
+async fn sqlite_batch(registry: &WorkflowRegistryImpl<PackageBlobStore>, statements: &'static str) {
     use diesel::connection::SimpleConnection as _;
     let conn = registry.database.get_sqlite_connection().await.unwrap();
     conn.interact(move |conn| conn.batch_execute(statements))
@@ -1657,9 +1595,9 @@ async fn the_check_after_a_revoke_goes_over_the_stored_versions_until_each_run_i
     use crate::models::workflow_execution::NewWorkflowExecution;
     use crate::registry::reconciler::{ReconcilerConfig, RegistryReconciler};
     use crate::registry::traits::{VersionInUse, WorkflowRegistry as _};
-    use crate::security::{DbKeyManager, DbPackageSigner, KeyManager as _, PackageSigner as _};
+    use crate::security::{AuthorTrust, DbKeyManager, KeyManager as _};
 
-    let registry = std::sync::Arc::new(create_test_registry().await);
+    let registry = create_test_registry().await;
     let dal = crate::dal::DAL::new(registry.database.clone());
     let config = ReconcilerConfig {
         require_signatures: true,
@@ -1672,7 +1610,12 @@ async fn the_check_after_a_revoke_goes_over_the_stored_versions_until_each_run_i
         .trust_public_key(org, &keypair.public_key, None)
         .await
         .unwrap();
-    let signer = DbPackageSigner::new(dal.clone());
+    let trust = AuthorTrust {
+        org_ids: vec![org],
+        database: registry.database.clone(),
+        required: true,
+    };
+    let registry = std::sync::Arc::new(registry.author_trust(trust));
     let run = async |pin: Option<(Uuid, &str)>| {
         let id = dal
             .workflow_execution()
@@ -1697,26 +1640,23 @@ async fn the_check_after_a_revoke_goes_over_the_stored_versions_until_each_run_i
 
     let mut hashes = Vec::new();
     let mut ids = Vec::new();
-    for version in ["1", "2"] {
-        let row = signer
-            .sign_package_data(
-                version.as_bytes(),
-                &keypair.private_key,
-                &keypair.public_key,
-            )
-            .unwrap();
-        signer.store_signature_for_org(org, &row).await.unwrap();
-        ids.push(upload_and_build(&registry, "pkg-r", version, &row.package_hash).await);
-        hashes.push(row.package_hash);
+    for version in ["1.0.0", "2.0.0"] {
+        let archive =
+            super::super::upload::tests::source_package("pkg-r", version, "", Some(&keypair));
+        hashes.push(fidius_catalog::Digest::of(&archive).to_hex());
+        let id = registry.publish_package(archive).await.unwrap().id;
+        registry.claim_next_build().await.unwrap().expect("claim");
+        registry.mark_build_success(id, Vec::new()).await.unwrap();
+        ids.push(id);
     }
-    let on_replaced = run(Some((ids[0], "1"))).await;
-    let on_active = run(Some((ids[1], "2"))).await;
+    let on_replaced = run(Some((ids[0], "1.0.0"))).await;
+    let on_active = run(Some((ids[1], "2.0.0"))).await;
     let no_pin = run(None).await;
 
     let version = |n: usize, workflow: Option<&str>| VersionInUse {
         id: ids[n],
         package_name: "pkg-r".to_string(),
-        version: (n + 1).to_string(),
+        version: format!("{}.0.0", n + 1),
         workflow_name: workflow.map(str::to_string),
         package_hash: hashes[n].clone(),
     };
@@ -1726,7 +1666,7 @@ async fn the_check_after_a_revoke_goes_over_the_stored_versions_until_each_run_i
     );
     // A run with no pin belongs to the version in service.
     let cancelled = registry
-        .cancel_package_runs("pkg-r", "1", Some("pkg-r"), "no")
+        .cancel_package_runs("pkg-r", "1.0.0", Some("pkg-r"), "no")
         .await
         .unwrap();
     assert_eq!(cancelled, 1);
@@ -1737,7 +1677,7 @@ async fn the_check_after_a_revoke_goes_over_the_stored_versions_until_each_run_i
         registry.versions_in_use().await.unwrap(),
         vec![version(1, Some("pkg-r"))]
     );
-    let on_replaced = run(Some((ids[0], "1"))).await;
+    let on_replaced = run(Some((ids[0], "1.0.0"))).await;
 
     keys.revoke_trusted_key(org, key.id).await.unwrap();
     let (_tx, rx) = tokio::sync::watch::channel(false);
@@ -1775,7 +1715,7 @@ async fn test_claim_next_build_returns_pending_row() {
     let reg_id = Uuid::new_v4().to_string();
     let meta = sample_metadata("claim-pkg", "1");
     let pkg_id = registry
-        .insert_candidate(&reg_id, &meta, "hash-claim", None, None)
+        .insert_candidate(&reg_id, &meta, "hash-claim", None)
         .await
         .unwrap();
 
@@ -1800,7 +1740,7 @@ async fn an_activation_on_sqlite_waits_for_another_writer() {
     let db = Database::new(&format!("sqlite://{}", file.display()), "", 5);
     db.run_migrations().await.expect("migrations");
     let registry =
-        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone()).unwrap();
+        WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone()).unwrap();
     upload_and_build(&registry, "pkg-busy", "1", "hash-1").await;
     upload_and_build(&registry, "pkg-busy", "2", "hash-2").await;
 
@@ -1835,7 +1775,7 @@ async fn a_claim_on_sqlite_waits_for_another_writer() {
     let db = Database::new(&url, "", 5);
     db.run_migrations().await.expect("migrations");
     let registry =
-        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone()).unwrap();
+        WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone()).unwrap();
     let reg_id = Uuid::new_v4().to_string();
     for n in 0..CLAIMS {
         registry
@@ -1843,7 +1783,6 @@ async fn a_claim_on_sqlite_waits_for_another_writer() {
                 &reg_id,
                 &sample_metadata(&format!("busy-{n}"), "1"),
                 &format!("hash-busy-{n}"),
-                None,
                 None,
             )
             .await
@@ -1901,23 +1840,11 @@ async fn the_server_claims_fails_and_releases_build_rows_by_id() {
     let db = registry.database.clone();
     let reg_id = Uuid::new_v4().to_string();
     let a = registry
-        .insert_candidate(
-            &reg_id,
-            &sample_metadata("job-a", "1"),
-            "hash-ja",
-            None,
-            None,
-        )
+        .insert_candidate(&reg_id, &sample_metadata("job-a", "1"), "hash-ja", None)
         .await
         .unwrap();
     let b = registry
-        .insert_candidate(
-            &reg_id,
-            &sample_metadata("job-b", "1"),
-            "hash-jb",
-            None,
-            None,
-        )
+        .insert_candidate(&reg_id, &sample_metadata("job-b", "1"), "hash-jb", None)
         .await
         .unwrap();
     assert!(building_build_ids(&db).await.unwrap().is_empty());
@@ -1963,7 +1890,7 @@ async fn test_mark_build_success_flips_state_and_writes_bytes() {
     let reg_id = Uuid::new_v4().to_string();
     let meta = sample_metadata("ok-pkg", "1");
     let pkg_id = registry
-        .insert_candidate(&reg_id, &meta, "hash-ok", None, None)
+        .insert_candidate(&reg_id, &meta, "hash-ok", None)
         .await
         .unwrap();
     registry.claim_next_build().await.unwrap();
@@ -1979,8 +1906,11 @@ async fn test_mark_build_success_flips_state_and_writes_bytes() {
         .await
         .unwrap()
         .expect("should still be visible");
-    assert_eq!(found.0, reg_id);
-    assert_eq!(found.2, Some(vec![0xAA, 0xBB, 0xCC]));
+    assert_eq!(found.0.registry_id.to_string(), reg_id);
+    assert_eq!(
+        found.0.compiled_data.map(|data| data.into_inner()),
+        Some(vec![0xAA, 0xBB, 0xCC])
+    );
 }
 
 #[cfg(feature = "sqlite")]
@@ -1990,7 +1920,7 @@ async fn test_mark_build_failed_writes_error() {
     let reg_id = Uuid::new_v4().to_string();
     let meta = sample_metadata("bad-pkg", "1");
     let pkg_id = registry
-        .insert_candidate(&reg_id, &meta, "hash-bad", None, None)
+        .insert_candidate(&reg_id, &meta, "hash-bad", None)
         .await
         .unwrap();
     registry.claim_next_build().await.unwrap();
@@ -2014,7 +1944,6 @@ async fn a_long_build_error_keeps_its_last_lines() {
             &Uuid::new_v4().to_string(),
             &sample_metadata("long-error-pkg", "1"),
             "hash-long-error",
-            None,
             None,
         )
         .await
@@ -2045,7 +1974,7 @@ async fn test_heartbeat_updates_claim_timestamp_only_while_building() {
     let reg_id = Uuid::new_v4().to_string();
     let meta = sample_metadata("hb-pkg", "1");
     let pkg_id = registry
-        .insert_candidate(&reg_id, &meta, "hash-hb", None, None)
+        .insert_candidate(&reg_id, &meta, "hash-hb", None)
         .await
         .unwrap();
 
@@ -2074,7 +2003,7 @@ async fn test_sweep_stale_builds_resets_old_rows() {
     let reg_id = Uuid::new_v4().to_string();
     let meta = sample_metadata("stale-pkg", "1");
     registry
-        .insert_candidate(&reg_id, &meta, "hash-stale", None, None)
+        .insert_candidate(&reg_id, &meta, "hash-stale", None)
         .await
         .unwrap();
     registry.claim_next_build().await.unwrap();
@@ -2089,85 +2018,6 @@ async fn test_sweep_stale_builds_resets_old_rows() {
     // Next claim picks it up again.
     let re_claimed = registry.claim_next_build().await.unwrap();
     assert!(re_claimed.is_some());
-}
-
-#[cfg(feature = "sqlite")]
-#[tokio::test]
-async fn test_find_success_by_hash_returns_matching_artifact() {
-    let registry = create_test_registry().await;
-    let reg_id = Uuid::new_v4().to_string();
-    let meta = sample_metadata("hash-reuse-pkg", "1");
-
-    // No match when nothing has been built.
-    assert!(
-        registry
-            .find_success_by_hash("abc")
-            .await
-            .unwrap()
-            .is_none()
-    );
-
-    let pkg_id = registry
-        .insert_candidate(&reg_id, &meta, "abc", None, None)
-        .await
-        .unwrap();
-
-    // Still no match — row is pending, not success.
-    assert!(
-        registry
-            .find_success_by_hash("abc")
-            .await
-            .unwrap()
-            .is_none()
-    );
-
-    registry.claim_next_build().await.unwrap();
-    registry
-        .mark_build_success(pkg_id, vec![0xDE, 0xAD, 0xBE, 0xEF])
-        .await
-        .unwrap();
-
-    let hit = registry
-        .find_success_by_hash("abc")
-        .await
-        .unwrap()
-        .expect("should find the artifact");
-    assert_eq!(hit.0, pkg_id);
-    assert_eq!(hit.1, vec![0xDE, 0xAD, 0xBE, 0xEF]);
-}
-
-#[cfg(feature = "sqlite")]
-#[tokio::test]
-async fn test_insert_candidate_with_prebuilt_skips_queue() {
-    let registry = create_test_registry().await;
-    let reg_id_a = Uuid::new_v4().to_string();
-    let reg_id_b = Uuid::new_v4().to_string();
-    let meta_a = sample_metadata("prebuilt-a", "1");
-    let meta_b = sample_metadata("prebuilt-b", "1");
-
-    let prebuilt = vec![0xCA, 0xFE, 0xBA, 0xBE];
-    // Insert package A as already-successful via the prebuilt path.
-    registry
-        .insert_candidate(
-            &reg_id_a,
-            &meta_a,
-            "shared-hash",
-            Some(prebuilt.clone()),
-            None,
-        )
-        .await
-        .unwrap();
-
-    // It's already success, so claim_next_build returns None.
-    assert!(registry.claim_next_build().await.unwrap().is_none());
-
-    // Insert package B as pending (normal path) so we can confirm the
-    // queue still works when no prebuilt is supplied.
-    registry
-        .insert_candidate(&reg_id_b, &meta_b, "other-hash", None, None)
-        .await
-        .unwrap();
-    assert!(registry.claim_next_build().await.unwrap().is_some());
 }
 
 // ========================================================================
@@ -2240,7 +2090,6 @@ async fn test_described_build_stores_the_document_and_opens_no_library() {
             &Uuid::new_v4().to_string(),
             &manifest_meta,
             "h-described",
-            None,
             None,
         )
         .await
@@ -2349,7 +2198,6 @@ async fn maintenance_build_limits_lists_the_packages_due_for_a_check() {
             &Uuid::new_v4().to_string(),
             &sample_metadata("big", "1"),
             "h-big",
-            None,
             Some(limits.to_string()),
         )
         .await
@@ -2373,10 +2221,7 @@ async fn maintenance_build_limits_lists_the_packages_due_for_a_check() {
 
 /// Test helper: `(fetch_failures, fetch_retry_at is set)` of a row.
 #[cfg(feature = "sqlite")]
-async fn fetch_state(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
-    id: Uuid,
-) -> (i32, bool) {
+async fn fetch_state(registry: &WorkflowRegistryImpl<PackageBlobStore>, id: Uuid) -> (i32, bool) {
     use crate::database::schema::unified::workflow_packages;
     use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
     let pid = UniversalUuid(id);
@@ -2412,7 +2257,6 @@ async fn a_package_waiting_for_its_next_fetch_try_is_not_due() {
             &Uuid::new_v4().to_string(),
             &sample_metadata("waiting", "1"),
             "h-waiting",
-            None,
             Some(limits.to_string()),
         )
         .await
@@ -2425,7 +2269,7 @@ async fn a_package_waiting_for_its_next_fetch_try_is_not_due() {
     let checked = upload_and_build(&registry, "checked", "1", "h-checked").await;
     let marked = upload_and_build(&registry, "marked", "1", "h-marked").await;
     async fn listed(
-        registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+        registry: &WorkflowRegistryImpl<PackageBlobStore>,
     ) -> std::collections::HashMap<Uuid, u32> {
         registry
             .list_packages_to_check_interface(10)
@@ -2521,7 +2365,6 @@ async fn test_undescribed_packages_are_listed_until_described_or_marked() {
             &Uuid::new_v4().to_string(),
             &sample_metadata("old-pending", "1"),
             "h-old-pending",
-            None,
             None,
         )
         .await
@@ -2648,7 +2491,7 @@ async fn a_new_version_takes_the_pause_of_the_workflow() {
     use crate::database::universal_types::UniversalUuid;
 
     let registry = create_test_registry().await;
-    let candidate = |version: &'static str, prebuilt: Option<Vec<u8>>| {
+    let candidate = |version: &'static str| {
         let registry = &registry;
         async move {
             registry
@@ -2656,7 +2499,6 @@ async fn a_new_version_takes_the_pause_of_the_workflow() {
                     &Uuid::new_v4().to_string(),
                     &sample_metadata("pkg-p", version),
                     &format!("hash-{version}"),
-                    prebuilt,
                     None,
                 )
                 .await
@@ -2696,11 +2538,11 @@ async fn a_new_version_takes_the_pause_of_the_workflow() {
     assert!(!registry.is_workflow_paused("pkg-p").await.unwrap());
 
     // A pause and a resume during the build count.
-    let id_v4 = candidate("4", None).await;
+    let id_v4 = candidate("4").await;
     set(true).await;
     build(id_v4).await;
     assert!(registry.is_workflow_paused("pkg-p").await.unwrap());
-    let id_v5 = candidate("5", None).await;
+    let id_v5 = candidate("5").await;
     set(false).await;
     build(id_v5).await;
     assert!(
@@ -2708,9 +2550,8 @@ async fn a_new_version_takes_the_pause_of_the_workflow() {
         "resumed while version 5 was built"
     );
 
-    // A version that needs no build comes into service at the upload.
     set(true).await;
-    let id_v6 = candidate("6", Some(vec![1])).await;
+    let id_v6 = upload_and_build(&registry, "pkg-p", "6", "hash-6").await;
     let list = registry.list_all_packages().await.unwrap();
     assert_eq!((list[0].id, list[0].paused), (id_v6, true));
 
@@ -2735,7 +2576,7 @@ async fn a_new_version_takes_the_pause_of_the_workflow() {
             .execute(conn)
     })
     .unwrap();
-    let id_v7 = candidate("7", None).await;
+    let id_v7 = candidate("7").await;
     build(id_v7).await;
     let list = registry.list_all_packages().await.unwrap();
     assert_eq!((list[0].id, list[0].paused), (id_v7, true));

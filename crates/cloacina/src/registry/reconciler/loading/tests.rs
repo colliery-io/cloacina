@@ -2877,6 +2877,7 @@ mod load_phases {
                 Some(code) => Err(LoadSignatureRefusal {
                     code,
                     reason: format!("refused: {code}"),
+                    revoked_signer: None,
                 }),
             })
         }

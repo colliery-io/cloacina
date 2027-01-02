@@ -33,7 +33,7 @@ use axum::{
 use tracing::warn;
 
 use cloacina::computation_graph::types::{InputCache, SourceName, serialize as serialize_boundary};
-use cloacina::dal::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::reactor::endpoints::{EndpointScope, KeyContext, ReactorOp};
 use cloacina::reactor::runtime::ManualCommand;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
@@ -79,7 +79,7 @@ fn graph_visible(auth: &AuthenticatedKey, graph_tenant: Option<&str>) -> bool {
 async fn tenant_registry(
     state: &AppState,
     tenant: &str,
-) -> Option<WorkflowRegistryImpl<UnifiedRegistryStorage>> {
+) -> Option<WorkflowRegistryImpl<PackageBlobStore>> {
     let db = match state
         .tenant_databases
         .resolve(tenant, &state.database)
@@ -91,7 +91,7 @@ async fn tenant_registry(
             return None;
         }
     };
-    WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db).ok()
+    WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db).ok()
 }
 
 /// The tenant whose declared surfaces a caller reads for a name
@@ -1224,7 +1224,7 @@ async fn runner_get_graph(
 /// documents of the registry. A registry error gives no docs: the docs are
 /// for display, and the rest of the answer stands.
 async fn graph_docs(
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     graph_name: &str,
     reactor: Option<&str>,
     accumulators: &[String],

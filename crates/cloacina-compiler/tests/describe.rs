@@ -659,12 +659,12 @@ fn assert_graph_entry(
 #[cfg(feature = "sqlite")]
 mod through_the_compiler {
     use super::*;
-    use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+    use cloacina::dal::PackageBlobStore;
     use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
     use cloacina_compiler::{BuildOutcome, BuildRlimits, CompilerConfig, describe_pass};
     use std::time::Duration;
 
-    type Registry = WorkflowRegistryImpl<UnifiedRegistryStorage>;
+    type Registry = WorkflowRegistryImpl<PackageBlobStore>;
 
     async fn sqlite_registry() -> Registry {
         sqlite_registry_and_dal().await.0
@@ -672,7 +672,7 @@ mod through_the_compiler {
 
     async fn sqlite_registry_and_dal() -> (Registry, cloacina::dal::DAL) {
         let db = cloacina::database::test_database().await;
-        let storage = UnifiedRegistryStorage::new(db.clone());
+        let storage = PackageBlobStore::new(db.clone());
         let dal = cloacina::dal::DAL::new(db.clone());
         (
             WorkflowRegistryImpl::new(storage, db).expect("registry"),

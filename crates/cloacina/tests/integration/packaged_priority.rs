@@ -30,7 +30,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
-use cloacina::dal::{DAL, UnifiedRegistryStorage};
+use cloacina::dal::{DAL, PackageBlobStore};
 use cloacina::dispatcher::{DefaultDispatcher, Dispatcher};
 use cloacina::execution_planner::TaskScheduler;
 use cloacina::executor::{ExecutorConfig, ThreadTaskExecutor};
@@ -92,8 +92,8 @@ async fn sqlite_a_packaged_workflow_runs_at_the_priority_it_declares() {
     let dal = DAL::new(db.clone());
 
     // Publish: register the package and record its build.
-    let mut writer = WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone())
-        .expect("registry");
+    let mut writer =
+        WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone()).expect("registry");
     let package_id = writer
         .register_workflow_package(archive)
         .await
@@ -107,8 +107,7 @@ async fn sqlite_a_packaged_workflow_runs_at_the_priority_it_declares() {
     // Load: the reconciler puts the workflow and its tasks in the runtime.
     let runtime = Arc::new(Runtime::empty());
     let reader: Arc<dyn WorkflowRegistry> = Arc::new(
-        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone())
-            .expect("registry"),
+        WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone()).expect("registry"),
     );
     let graphs = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
     let (_reconciler_stop, reconciler_stopped) = tokio::sync::watch::channel(false);

@@ -115,7 +115,7 @@ version = "1.0.0"
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `name` | string | yes | The package name |
-| `version` | string | yes | The semantic version |
+| `version` | string | yes | The [semantic version](https://semver.org/), for example `1.0.0`. The server refuses another text, such as `1.0` or `v1` |
 | `interface` | string | no | The plugin interface. The default is `"cloacina-workflow-plugin"` |
 | `interface_version` | integer | no | The manifest interface version. The default is `1` |
 | `extension` | string | no | The archive extension. The default is `"cloacina"` |

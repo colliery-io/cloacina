@@ -727,31 +727,26 @@ impl DbKeyManager {
         })
     }
 
-    /// Tells if the key `fingerprint` had the trust of `org_ids` at some time
-    /// (CLOACINA-T-1745). One of them has a row of the key, or a child owner of
-    /// one of their trust ACLs has it. Revoked rows and revoked ACLs count. So
-    /// for a key with no trust now, `true` means that a revoke took the trust,
-    /// and `false` means that nobody gave it.
+    /// Each key that had the trust of `org_ids` at some time (CLOACINA-T-1745).
+    /// One of them has a row of the key, or a child owner of one of their trust
+    /// ACLs has it. Revoked rows and revoked ACLs count. So for a key with no
+    /// trust now, a place in this list means that a revoke took the trust.
     ///
     /// # Errors
     ///
     /// Returns `KeyError::Database` when a database query fails.
-    pub(crate) async fn had_trust(
+    pub(crate) async fn keys_ever_trusted(
         &self,
         org_ids: &[UniversalUuid],
-        fingerprint: &str,
-    ) -> Result<bool, KeyError> {
+    ) -> Result<Vec<TrustedKeyInfo>, KeyError> {
         let (orgs, _) = self.owners_of_trust(org_ids).await?;
-        let fingerprint = fingerprint.to_string();
-        let rows: i64 = crate::interact_on_backend!(self.dal, |conn| {
+        let keys: Vec<UnifiedTrustedKey> = crate::interact_on_backend!(self.dal, |conn| {
             trusted_keys::table
                 .filter(trusted_keys::org_id.eq_any(orgs))
-                .filter(trusted_keys::key_fingerprint.eq(fingerprint))
-                .count()
-                .get_result(conn)
+                .load(conn)
         })
         .map_err(|e| KeyError::Database(e.to_string()))?;
-        Ok(rows > 0)
+        Ok(keys.into_iter().map(Self::to_trusted_key_info).collect())
     }
 
     /// `org_ids` with the child owner of each of their trust ACLs, the revoked

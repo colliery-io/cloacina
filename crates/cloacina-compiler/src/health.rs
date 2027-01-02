@@ -21,13 +21,13 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::{Json, Router, extract::State, routing::get};
-use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use metrics_exporter_prometheus::PrometheusHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-type PackageRegistry = Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>;
+type PackageRegistry = Arc<WorkflowRegistryImpl<PackageBlobStore>>;
 
 /// What `/v1/status` reads. The listener starts before the compiler has its
 /// registry, so that the status answers while the compiler waits for its

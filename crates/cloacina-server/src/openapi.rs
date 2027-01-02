@@ -53,22 +53,15 @@ use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi, ToSchema};
 
 /// The multipart form of a workflow package upload. This type is for the
-/// spec only: the handler reads the fields `file` and `signature` by name.
+/// spec only: the handler reads the field `file` by name.
 #[derive(ToSchema)]
 #[allow(dead_code)] // Only the OpenAPI schema uses this type.
 pub struct PackageUploadForm {
-    /// The `.cloacina` package archive.
+    /// The `.cloacina` package archive. `cloacinactl package pack --sign` writes
+    /// the signature of the author into it, as the file `package.sig`. A server
+    /// that requires signed packages refuses an archive without it.
     #[schema(format = Binary, content_media_type = "application/octet-stream")]
     pub file: String,
-    /// The detached signature of the archive: the JSON text of the `.sig`
-    /// file that `cloacinactl package pack --sign` writes (`version`,
-    /// `algorithm`, `package_hash`, `key_fingerprint`, `signature`,
-    /// `signed_at`). Ed25519 over the SHA-256 of the archive. The upload needs it
-    /// when the server requires signed packages. The server checks it each time
-    /// an upload sends it. An upload with no signature leaves out the field: the
-    /// field has no null value.
-    #[schema(required = false)]
-    pub signature: String,
 }
 
 /// `GET /openapi.json`: the router serves [`openapi_json`] from a closure.

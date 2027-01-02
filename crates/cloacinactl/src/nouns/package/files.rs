@@ -35,12 +35,16 @@ pub(crate) struct PackageFiles {
     files: Vec<PackageFile>,
     /// Each symbolic link that leaves the package folder, and its target.
     outside: Vec<(PathBuf, PathBuf)>,
+    /// Each `*.sig` file. The archive does not hold it.
+    signatures: Vec<PathBuf>,
 }
 
 impl PackageFiles {
     /// Read the package folder `dir` and its subfolders. The list has no
     /// build output and VCS folders (`target`, `.git`, `node_modules`,
-    /// `__pycache__`), and no `.cloacina` archives. It follows symbolic links.
+    /// `__pycache__`), no `.cloacina` archives, no `*.sig` files and no empty
+    /// folders. It follows symbolic links. It refuses a name that a signature
+    /// cannot cover (CLOACINA-T-1780).
     pub(crate) fn read(dir: &Path) -> Result<Self, CliError> {
         let root = std::fs::canonicalize(dir)
             .map_err(|e| CliError::UserError(format!("read {}: {e}", dir.display())))?;
@@ -74,6 +78,17 @@ impl PackageFiles {
                 continue;
             }
             let path = folder.join(&name);
+            if name.to_str().is_none_or(|name| name.contains('\\')) {
+                return Err(CliError::UserError(format!(
+                    "the name of {} has a backslash, or is not UTF-8. The signature of a package \
+                     cannot cover such a name, and the server refuses it. Rename the file.",
+                    path.display()
+                )));
+            }
+            if name_str.ends_with(".sig") {
+                self.signatures.push(path);
+                continue;
+            }
             let real = std::fs::canonicalize(entry.path()).map_err(|e| failed(&path, e))?;
             let is_link = entry
                 .file_type()
@@ -115,6 +130,13 @@ impl PackageFiles {
                  package archive holds a copy of it.",
                 link.display(),
                 target.display()
+            );
+        }
+        for path in &self.signatures {
+            eprintln!(
+                "warning: the package archive does not hold {}. No signature covers a `*.sig` \
+                 file. `cloacinactl package pack --sign` writes the signature of the package.",
+                path.display()
             );
         }
         Ok(())

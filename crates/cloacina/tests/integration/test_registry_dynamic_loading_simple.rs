@@ -27,7 +27,7 @@ use cloacina::{
     Database,
     registry::{
         reconciler::{ReconcilerConfig, RegistryReconciler},
-        storage::FilesystemRegistryStorage,
+        storage::FileBlobStore,
         workflow_registry::WorkflowRegistryImpl,
     },
 };
@@ -48,7 +48,7 @@ async fn test_reconciler_with_dynamic_loading() {
 
     // Create temporary storage
     let temp_dir = TempDir::new().unwrap();
-    let storage = FilesystemRegistryStorage::new(temp_dir.path().to_path_buf()).unwrap();
+    let storage = FileBlobStore::new(temp_dir.path().to_path_buf()).unwrap();
 
     // Create workflow registry
     let workflow_registry = WorkflowRegistryImpl::new(storage, database).unwrap();

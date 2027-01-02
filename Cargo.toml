@@ -94,8 +94,8 @@ pq-sys = { version = "0.7", features = ["bundled"] }
 # that the server finds the packages to build again. The process compiles a
 # WASM component one time and shares it, and the unpack limits count the size
 # of a PAX record.
-fidius = { version = "=0.7.0" }
-fidius-catalog = { version = "=0.7.0" }
-fidius-core = { version = "=0.7.0" }
-fidius-host = { version = "=0.7.0" }
-fidius-macro = { version = "=0.7.0" }
+fidius = { version = "=0.7.1" }
+fidius-catalog = { version = "=0.7.1" }
+fidius-core = { version = "=0.7.1" }
+fidius-host = { version = "=0.7.1" }
+fidius-macro = { version = "=0.7.1" }

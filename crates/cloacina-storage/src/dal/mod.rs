@@ -16,9 +16,7 @@
 
 //! Data Access Layer with runtime backend selection
 //!
-//! This module gives the DAL implementations of each storage type:
 //! - unified: selects the backend at runtime (PostgreSQL or SQLite)
-//! - filesystem_dal: stores data in files
 //!
 //! # Architecture
 //!
@@ -29,18 +27,15 @@
 // Unified DAL with runtime backend selection
 pub mod unified;
 
-// Filesystem DAL is always available
-mod filesystem_dal;
-
 // Export unified DAL as the primary DAL
 pub use unified::DAL;
 
 // Export ScheduleExecutionStats from the unified module
 pub use unified::ScheduleExecutionStats;
 
-// Re-export filesystem DAL
-pub use filesystem_dal::FilesystemRegistryStorage;
+// Where a registry keeps the package archives: in files, or in the database.
+pub use fidius_catalog::FileBlobStore;
+pub use unified::package_catalog::PackageBlobStore;
 
 // Re-export unified DAL types for convenience
 pub use unified::DAL as UnifiedDAL;
-pub use unified::UnifiedRegistryStorage;

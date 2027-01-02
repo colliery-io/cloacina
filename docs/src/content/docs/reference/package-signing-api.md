@@ -1,13 +1,13 @@
 ---
 title: "Package Signing API Reference"
-description: "The cloacina::security key-management, signing, and verification API surface, the trusted keys of a tenant on a server, the detached-signature format, audit event types, and verification error variants."
+description: "The cloacina::security key-management, and verification API surface, the trusted keys of a tenant on a server, the format of package.sig, audit event types, and the codes of a refused package."
 sidebar:
   order: 21
 ---
 
-The `cloacina::security` module signs packages with Ed25519, manages keys, and verifies signatures. The [generated API reference](../api/rust/cloacina/security/) gives its traits (`KeyManager`, `PackageSigner`), their database implementations, the free verification functions, the types, `SecurityConfig` and the error enums. The signing primitives are in [`cloacina::crypto`](../api/rust/cloacina/crypto/signing/). This page gives the facts that an operator needs. For the concepts (keys, trust, access control lists), refer to [Security Model](../../explanation/service/security-model/#signing-keys-and-the-trust-model). For the procedures, refer to [Package signing](../../how-to/service/security/package-signing/).
+The `cloacina::security` module manages keys and verifies the author of a package. The [generated API reference](../api/rust/cloacina/security/) gives the trait `KeyManager` and its database implementation, `AuthorTrust`, `Author`, `SecurityConfig` and the error enums. The signing primitives are in [`cloacina::crypto`](../api/rust/cloacina/crypto/signing/). This page gives the facts that an operator needs. For the concepts (keys, trust, access control lists), refer to [Security Model](../../explanation/service/security-model/#signing-keys-and-the-trust-model). For the procedures, refer to [Package signing](../../how-to/service/security/package-signing/).
 
-In this API, an `org_id` is the owner of keys and signatures. On a server, each tenant has its own `org_id`.
+In this API, an `org_id` is the owner of keys. On a server, each tenant has its own `org_id`.
 
 ## Trusted keys of a tenant on a server
 
@@ -21,26 +21,20 @@ On `cloacina-server`, each tenant has its own trusted keys. They are the rows of
 
 The three routes need the permission `trusted_keys.manage` in the tenant of the path. The `admin` role of that tenant has it. A platform admin key has it for each tenant. The [HTTP API Reference](../http-api/#trusted-keys) gives the request and response bodies.
 
-**Lookup order at upload.** If an upload has a signature, the server always checks it. First, the server looks for the signer in the trusted keys of the tenant. Then it looks in the trusted keys of the verification org (`--verification-org-id`), if you set one. The first `org_id` that holds the key as a live key decides. Thus a key that the tenant revoked, but that is live in the verification org, passes.
+**Lookup order at upload.** If an archive has a signature, the server always checks it. The signature does not name its key, so the server tries each key. It tries the trusted keys of the tenant first, then those of the verification org (`--verification-org-id`), if you set one. The first `org_id` that holds the key as a live key decides. Thus a key that the tenant revoked, but that is live in the verification org, passes.
 
-If the server has `--require-signatures`, it refuses an upload with no signature.
+If the server has `--require-signatures`, it refuses an archive with no signature.
 
 | Function | Description |
 |---|---|
 | `tenant_org_id(tenant: &str) -> UniversalUuid` | The `org_id` of a tenant: the UUIDv5 of the tenant name under a fixed namespace. The same name gives the same ID in each process. The secrets of the tenant use the same ID. |
 
-## Key and signature rows
+## Key rows
 
 `trusted_keys` holds one row for each key in an `org_id`
 (`UNIQUE(org_id, key_fingerprint)`), revoked or not. Thus you cannot trust a
 revoked key again in the same `org_id`. `KeyManager` implementations do not
 cache results, thus a revocation has an immediate effect.
-
-`package_signatures` holds one row for each package hash and key
-(`UNIQUE(package_hash, key_fingerprint)`), with a nullable `org_id`. The
-upload route stores each row with the `org_id` whose trusted keys accepted
-its signer. On a server, the rows of each tenant are in the schema of that
-tenant. The load check does not count a row with no `org_id`.
 
 ## The load check of a runner
 
@@ -54,40 +48,42 @@ If a runner has `require_signatures(true)`, its reconciler verifies each package
 
 The `org_id` values that count are `tenant_org_id(<the tenant of the runner>)`, then `verification_org_id` if you set it. A package loads if these three conditions are true:
 
-1. A row of `package_signatures` for its bytes has one of these values as `org_id`.
-2. The signer is a live trusted key of one of these `org_id` values.
-3. The signature verifies.
+1. The archive has a `package.sig`.
+2. A live trusted key of one of these `org_id` values made the signature.
+3. The signature is for the files that are in the archive.
 
-If a package does not pass, the reconciler does not load it. The load error and the `package.load.failure` audit event hold one of these codes: `missing_signature`, `untrusted_signer`, `revoked_signer`, `invalid_signature`. A tampered package or a malformed signature also gives `invalid_signature`. If the check cannot run (a database or key store error), the load fails with an internal error.
+If a package does not pass, the reconciler does not load it. The load error and the `package.load.failure` audit event hold one of these codes: `missing_signature`, `untrusted_signer`, `revoked_signer`, `invalid_signature`. A `package.sig` that is not a signature gives `invalid_signature`. A file that changed after the signature gives `untrusted_signer`. If the check cannot run (a database or key store error), the load fails with an internal error.
 
 `SecurityConfig` holds the same settings for a server. `require_signatures`
 is `false` by default. Each tenant trusts the keys of `verification_org_id`.
 `key_encryption_key` is the master key that decrypts the signing keys in the
-database; verification does not need it.
+database. Verification does not need it.
 
-## Detached signature file format
+## The file package.sig
 
-`DetachedSignature::write_to_file` writes a JSON file, `<package>.sig`
-(for `demo.cloacina`: `demo.cloacina.sig`). `cloacinactl package pack --sign`
-writes this file. Its text is the `signature` field of an upload:
+`cloacinactl package pack --sign` writes the file `package.sig` at the root of
+the package, before it packs the archive. The file holds the 64 bytes of an
+Ed25519 signature, with no text and no key name.
 
-```json
-{
-  "version": 1,
-  "algorithm": "ed25519",
-  "package_hash": "abc123...",
-  "key_fingerprint": "def456...",
-  "signature": "base64...",
-  "signed_at": "2026-01-28T12:00:00Z"
-}
-```
+The author signs the 32 bytes of the package digest. This is the SHA-256 that
+`fidius_core::package::package_digest` computes over the path, the mode and
+the bytes of each file, without `package.sig`. The order of the files in the
+archive and the compression do not change it.
+
+A signature covers each file of the package. The server refuses an archive
+with an entry that no signature can cover:
+
+- a link
+- a folder `target` or `.git`
+- an empty folder
+- a second `*.sig` file
+- a file name that is not UTF-8 or has a backslash
 
 ## Audit event types
 
 Security operations emit structured `tracing` events for a security information and event management (SIEM) system. The fields include `org_id`, `package_path`, `package_hash`, `signer_fingerprint`, and `signature_verified`. The event types are:
 
 - `package.load.success` / `package.load.failure`
-- `package.signed` / `package.sign.failure`
 - `key.signing.created` / `key.signing.revoked`
 - `key.signing.create_failed` / `key.signing.revoke_failed`
 - `key.exported`
@@ -101,12 +97,15 @@ A `key.*_failed` event gives the reason in `failure_reason`. The value is one of
 
 ## Upload error codes
 
-The upload route of `cloacina-server` gives these codes: `package_tampered`, `untrusted_signer`, `signer_revoked` and `invalid_signature` (403), and `malformed_signature` (400). Each other verification error gives `signature_verification_error` (403). If the server requires signatures and an upload has no signature, the code is `signature_required` (403).
+| Code | Status | Meaning |
+|---|---|---|
+| `signature_required` | 403 | The server requires signatures, and the archive has no `package.sig`. |
+| `malformed_signature` | 400 | The file `package.sig` does not have 64 bytes. |
+| `untrusted_signer` | 403 | No key of the lookup made the signature, or a file changed after the signature. |
+| `signer_revoked` | 403 | An `org_id` of the lookup holds the key as revoked, and no `org_id` holds it as live. |
 
-`untrusted_signer`: no `org_id` of the lookup knows the key of the signer.
-`signer_revoked`: an `org_id` of the lookup holds the key as revoked, and no
-`org_id` holds it as live. `malformed_signature`: the signature file is not
-correct, or this build does not know its version or algorithm.
+When the server cannot read the keys, the upload gets `500 internal_error`.
+Try it again.
 
 ## See Also
 

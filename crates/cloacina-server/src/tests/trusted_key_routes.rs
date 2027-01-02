@@ -20,26 +20,19 @@
 //! the tenant, then against the verification org of the server. They need
 //! Postgres, like the other router tests of this crate.
 //!
-//! The upload tests send the signature as the `signature` field of the upload
-//! (CLOACINA-T-1062). `tests/package_signing.rs` has the tests of that field.
+//! The upload tests send a signed archive (CLOACINA-T-1780).
+//! `tests/package_signing.rs` has the tests of the signature.
 //! The test makes each key.
 
 use super::*;
 
 use base64::Engine as _;
 use cloacina::crypto::{GeneratedKeypair, generate_signing_keypair};
-use cloacina::security::{DbKeyManager, DetachedSignature, KeyManager, tenant_org_id};
+use cloacina::security::{DbKeyManager, KeyManager, tenant_org_id};
 use cloacina_service_dal::ServiceDal;
 
 /// The codes of an upload that the signature check refused.
-const VERIFICATION_CODES: [&str; 6] = [
-    "signature_required",
-    "package_tampered",
-    "untrusted_signer",
-    "signer_revoked",
-    "invalid_signature",
-    "signature_verification_error",
-];
+const VERIFICATION_CODES: [&str; 3] = ["signature_required", "untrusted_signer", "signer_revoked"];
 
 /// A tenant name that no other test run has. The trusted key routes need no
 /// schema: the keys of a tenant are rows of the admin schema.
@@ -432,25 +425,37 @@ async fn state_requiring_signatures(server_org: Option<cloacina::UniversalUuid>)
     state
 }
 
-/// Bytes that no other run has, with their detached signature by `keypair`.
-/// A publisher sends these in the `file` and `signature` fields.
-fn signed_payload(keypair: &GeneratedKeypair) -> (Vec<u8>, String) {
-    let bytes = format!("t1061 signed payload {}", uuid::Uuid::new_v4()).into_bytes();
-    let signature = DetachedSignature::sign(&bytes, &keypair.private_key)
-        .expect("sign the payload")
-        .to_json()
-        .expect("signature json");
-    (bytes, signature)
+/// The package of this test, which no other test uploads.
+const PACKAGE: &str = "t1061-package";
+
+/// A package with no signature.
+fn plain_package() -> Vec<u8> {
+    let archive = std::fs::read(fixture_path("python-workflow.cloacina")).expect("fixture");
+    package_signing::repack(&archive, |source| {
+        let path = source.join("package.toml");
+        let text = std::fs::read_to_string(&path).expect("read package.toml");
+        let lines = text.lines().map(|line| match line.split_once(" = ") {
+            Some(("name", _)) => format!("name = \"{PACKAGE}\"\n"),
+            Some(("version", _)) => "version = \"1.0.0\"\n".to_string(),
+            _ => format!("{line}\n"),
+        });
+        std::fs::write(&path, lines.collect::<String>()).expect("write package.toml");
+    })
 }
 
+/// The package with the signature of `keypair`.
+fn signed_package(keypair: &GeneratedKeypair) -> Vec<u8> {
+    package_signing::sign(&plain_package(), keypair)
+}
+
+/// Uploads an archive, and deletes the version that the server stored.
 async fn upload(
     state: &AppState,
     tenant: &str,
     token: &str,
     bytes: &[u8],
-    signature: Option<&str>,
 ) -> (StatusCode, serde_json::Value) {
-    let (boundary, body) = multipart_upload_body(bytes, signature);
+    let (boundary, body) = multipart_file_body(bytes);
     let req = axum::http::Request::builder()
         .method("POST")
         .uri(format!("/v1/tenants/{tenant}/workflows"))
@@ -461,12 +466,13 @@ async fn upload(
         )
         .body(Body::from(body))
         .unwrap();
-    send_request(build_router(state.clone()), req).await
+    let answer = send_request(build_router(state.clone()), req).await;
+    delete_workflow_if_exists(state, token, PACKAGE, "1.0.0").await;
+    answer
 }
 
-/// True when the signature check let the upload through. The bytes are not a
-/// real archive. Thus the registration after the check refuses them with 400
-/// `upload_failed`. That answer comes after the check.
+/// True when the signature check let the upload through: the server stored the
+/// package.
 fn passed_the_signature_check(answer: &(StatusCode, serde_json::Value)) -> bool {
     let (status, body) = answer;
     assert_ne!(*status, StatusCode::UNAUTHORIZED, "body: {body:?}");
@@ -478,7 +484,7 @@ fn passed_the_signature_check(answer: &(StatusCode, serde_json::Value)) -> bool 
         );
         return false;
     }
-    assert_eq!(code, "upload_failed", "status {status}, body: {body:?}");
+    assert_eq!(*status, StatusCode::CREATED, "body: {body:?}");
     true
 }
 
@@ -501,35 +507,25 @@ async fn test_upload_signed_by_a_key_of_the_tenant_passes_and_a_revoked_key_is_r
     let keypair = generate_signing_keypair();
 
     // Before the tenant trusts the key: refused.
-    let (bytes, signature) = signed_payload(&keypair);
-    let answer = upload(&state, UPLOAD_TENANT, &admin, &bytes, Some(&signature)).await;
+    let signed = signed_package(&keypair);
+    let answer = upload(&state, UPLOAD_TENANT, &admin, &signed).await;
     assert!(refused_as(&answer, "untrusted_signer"), "{answer:?}");
 
     // The tenant admin adds the key through the route: the same bytes pass.
     let (status, body) = add_key(&state, UPLOAD_TENANT, &admin, &keypair).await;
     assert_eq!(status, StatusCode::CREATED, "body: {body:?}");
     let key_id = body["id"].as_str().expect("id").to_string();
-    let answer = upload(&state, UPLOAD_TENANT, &admin, &bytes, Some(&signature)).await;
+    let answer = upload(&state, UPLOAD_TENANT, &admin, &signed).await;
     assert!(passed_the_signature_check(&answer), "{answer:?}");
 
     // Bytes with no signature are refused, key or no key.
-    let answer = upload(&state, UPLOAD_TENANT, &admin, b"t1061 unsigned bytes", None).await;
+    let answer = upload(&state, UPLOAD_TENANT, &admin, &plain_package()).await;
     assert!(refused_as(&answer, "signature_required"), "{answer:?}");
 
-    // After the revoke: refused, for the old bytes and for new ones.
+    // After the revoke: refused.
     let (status, body) = revoke_key(&state, UPLOAD_TENANT, &admin, &key_id).await;
     assert_eq!(status, StatusCode::OK, "body: {body:?}");
-    let answer = upload(&state, UPLOAD_TENANT, &admin, &bytes, Some(&signature)).await;
-    assert!(refused_as(&answer, "signer_revoked"), "{answer:?}");
-    let (fresh, fresh_signature) = signed_payload(&keypair);
-    let answer = upload(
-        &state,
-        UPLOAD_TENANT,
-        &admin,
-        &fresh,
-        Some(&fresh_signature),
-    )
-    .await;
+    let answer = upload(&state, UPLOAD_TENANT, &admin, &signed).await;
     assert!(refused_as(&answer, "signer_revoked"), "{answer:?}");
 }
 
@@ -554,15 +550,15 @@ async fn test_upload_signed_by_a_key_of_the_server_org_passes_for_a_tenant() {
     assert!(in_tenant.is_none());
 
     // The second step of the lookup accepts it.
-    let (bytes, signature) = signed_payload(&keypair);
-    let answer = upload(&state, UPLOAD_TENANT, &admin, &bytes, Some(&signature)).await;
+    let signed = signed_package(&keypair);
+    let answer = upload(&state, UPLOAD_TENANT, &admin, &signed).await;
     assert!(passed_the_signature_check(&answer), "{answer:?}");
 
     // Revoked in the server org: refused.
     km.revoke_trusted_key(server_org, server_key.id)
         .await
         .expect("revoke in the server org");
-    let answer = upload(&state, UPLOAD_TENANT, &admin, &bytes, Some(&signature)).await;
+    let answer = upload(&state, UPLOAD_TENANT, &admin, &signed).await;
     assert!(refused_as(&answer, "signer_revoked"), "{answer:?}");
 }
 
@@ -579,8 +575,8 @@ async fn test_upload_signed_by_a_key_of_another_tenant_only_is_refused() {
     let (status, body) = add_key(&state, &other, &other_admin, &keypair).await;
     assert_eq!(status, StatusCode::CREATED, "body: {body:?}");
 
-    let (bytes, signature) = signed_payload(&keypair);
-    let answer = upload(&state, UPLOAD_TENANT, &admin, &bytes, Some(&signature)).await;
+    let signed = signed_package(&keypair);
+    let answer = upload(&state, UPLOAD_TENANT, &admin, &signed).await;
     assert!(refused_as(&answer, "untrusted_signer"), "{answer:?}");
 }
 
@@ -593,17 +589,17 @@ async fn test_upload_with_no_server_org_is_checked_against_the_tenant_only() {
     let keypair = generate_signing_keypair();
 
     // No key yet: the upload is refused for its signer, not for the config.
-    let (bytes, signature) = signed_payload(&keypair);
-    let answer = upload(&state, UPLOAD_TENANT, &admin, &bytes, Some(&signature)).await;
+    let signed = signed_package(&keypair);
+    let answer = upload(&state, UPLOAD_TENANT, &admin, &signed).await;
     assert!(refused_as(&answer, "untrusted_signer"), "{answer:?}");
-    let answer = upload(&state, UPLOAD_TENANT, &admin, b"t1061 unsigned bytes", None).await;
+    let answer = upload(&state, UPLOAD_TENANT, &admin, &plain_package()).await;
     assert!(refused_as(&answer, "signature_required"), "{answer:?}");
 
     // With the tenant's key: passes.
     let (status, body) = add_key(&state, UPLOAD_TENANT, &admin, &keypair).await;
     assert_eq!(status, StatusCode::CREATED, "body: {body:?}");
     let key_id = body["id"].as_str().expect("id").to_string();
-    let answer = upload(&state, UPLOAD_TENANT, &admin, &bytes, Some(&signature)).await;
+    let answer = upload(&state, UPLOAD_TENANT, &admin, &signed).await;
     assert!(passed_the_signature_check(&answer), "{answer:?}");
 
     let (status, _) = revoke_key(&state, UPLOAD_TENANT, &admin, &key_id).await;

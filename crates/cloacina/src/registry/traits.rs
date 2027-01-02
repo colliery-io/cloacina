@@ -45,6 +45,10 @@ pub struct LoadSignatureRefusal {
     pub code: &'static str,
     /// The reason, for the log and the load error.
     pub reason: String,
+    /// The fingerprint of the key that signed the package, when a revoke took
+    /// its trust (CLOACINA-T-1745). `None`: nobody ever trusted a key that
+    /// signed the package, and a person can still do it.
+    pub revoked_signer: Option<String>,
 }
 
 /// The marker that tells the reconciler that someone revoked a trusted key
@@ -241,36 +245,17 @@ pub trait WorkflowRegistry: Send + Sync {
         version: &str,
     ) -> Result<(), RegistryError>;
 
-    /// Checks if a `package_signatures` row exists for the given SHA-256
-    /// hash (CLOACINA-T-0571). The answer does not tell who signed. The
-    /// reconciler checks the signature at load with
-    /// [`Self::verify_package_signature`]. An implementation with no
-    /// signature store returns `Ok(false)`.
-    ///
-    /// # Arguments
-    ///
-    /// * `package_hash` — the hex-encoded SHA-256 of the package source archive.
-    async fn find_signature(&self, package_hash: &str) -> Result<bool, RegistryError> {
-        // Default impl: no signature store. Implementations backed by the
-        // unified DB schema override this to query `package_signatures`.
-        let _ = package_hash;
-        Ok(false)
-    }
-
-    /// Verifies the stored signature of a package for a load
+    /// Verifies the signature of a package for a load
     /// (CLOACINA-T-1062). The reconciler calls it when `require_signatures`
     /// is on.
     ///
-    /// The package passes when three conditions are true:
-    /// - a `package_signatures` row for its bytes names one of `org_ids`;
-    /// - the key of the signer is a live trusted key of one of these IDs,
-    ///   checked in order;
-    /// - the signature verifies.
+    /// The package passes when a live trusted key of one of `org_ids` made the
+    /// `package.sig` of its archive. The check takes the IDs in order.
     ///
     /// `trust_database` holds the trusted keys. `None` means the own database
     /// of the registry. `Ok(Err(reason))` is a package that does not pass.
-    /// `Err` is a check that could not run. An implementation with no
-    /// signature store refuses every package.
+    /// `Err` is a check that could not run. The default implementation refuses
+    /// each package.
     ///
     /// # Arguments
     ///
@@ -286,7 +271,8 @@ pub trait WorkflowRegistry: Send + Sync {
         let _ = (package_data, org_ids, trust_database);
         Ok(Err(LoadSignatureRefusal {
             code: "missing_signature",
-            reason: "this registry stores no signatures".to_string(),
+            reason: "this registry checks no signatures".to_string(),
+            revoked_signer: None,
         }))
     }
 
@@ -564,22 +550,6 @@ pub trait WorkflowRegistry: Send + Sync {
     /// store no signatures.
     async fn versions_in_use(&self) -> Result<Vec<VersionInUse>, RegistryError> {
         Ok(Vec::new())
-    }
-
-    /// CLOACINA-T-1745: the fingerprint of a key that signed the package and
-    /// had the trust of `org_ids` at some time. The caller asks it for a
-    /// package with no live signer, so a revoke took the trust. `None`: the
-    /// trust never was, and a person can still give it. The databases are
-    /// those of [`Self::verify_package_signature`]. The default implementation
-    /// returns `None`.
-    async fn revoked_signer_of(
-        &self,
-        package_hash: &str,
-        org_ids: &[crate::UniversalUuid],
-        trust_database: Option<&crate::Database>,
-    ) -> Result<Option<String>, RegistryError> {
-        let _ = (package_hash, org_ids, trust_database);
-        Ok(None)
     }
 
     /// CLOACINA-T-1119: cancels the executions of a package version that have

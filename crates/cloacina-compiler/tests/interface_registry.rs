@@ -46,12 +46,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::fleet::PLUGIN_INTERFACE_VERSION;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina_compiler::{BuildRlimits, CompilerConfig, interface_pass};
 
-type Registry = WorkflowRegistryImpl<UnifiedRegistryStorage>;
+type Registry = WorkflowRegistryImpl<PackageBlobStore>;
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -221,7 +221,7 @@ fn pack_dir(dir: &Path) -> Vec<u8> {
 
 async fn sqlite_registry() -> (Registry, cloacina::dal::DAL) {
     let db = cloacina::database::test_database().await;
-    let storage = UnifiedRegistryStorage::new(db.clone());
+    let storage = PackageBlobStore::new(db.clone());
     let dal = cloacina::dal::DAL::new(db.clone());
     (
         WorkflowRegistryImpl::new(storage, db).expect("registry"),

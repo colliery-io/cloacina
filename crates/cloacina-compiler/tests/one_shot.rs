@@ -39,12 +39,12 @@ use std::process::{Command, Output};
 use std::sync::Arc;
 use std::time::Duration;
 
-use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina_compiler::{BuildIdEnd, BuildRlimits, CompilerConfig};
 use serial_test::serial;
 
-type Registry = WorkflowRegistryImpl<UnifiedRegistryStorage>;
+type Registry = WorkflowRegistryImpl<PackageBlobStore>;
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -157,13 +157,13 @@ async fn registry_at(url: &str, migrate: bool) -> Registry {
     if migrate {
         db.run_migrations().await.expect("migrations");
     }
-    let storage = UnifiedRegistryStorage::new(db.clone());
+    let storage = PackageBlobStore::new(db.clone());
     WorkflowRegistryImpl::new(storage, db).expect("registry")
 }
 
 async fn memory_registry() -> Registry {
     let db = cloacina::database::test_database().await;
-    WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db).expect("registry")
+    WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db).expect("registry")
 }
 
 /// A SQLite file that the test and the compiler binary both open.

@@ -62,6 +62,15 @@ pub(crate) fn read_manifest(
     cloacina_workflow_plugin::manifest::load_resolved_manifest(dir).map_err(CliError::UserError)
 }
 
+/// Refuse a name or a version that the server refuses (CLOACINA-T-1780).
+pub(crate) fn check_version(
+    manifest: &fidius_core::package::PackageManifest<CloacinaMetadata>,
+) -> Result<(), CliError> {
+    let package = &manifest.package;
+    cloacina::registry::workflow_registry::check_version(&package.name, &package.version)
+        .map_err(|e| CliError::UserError(e.to_string()))
+}
+
 /// Read only the `[metadata]` table. See [`read_manifest`].
 pub(crate) fn read_metadata(dir: &Path) -> Result<CloacinaMetadata, CliError> {
     Ok(read_manifest(dir)?.metadata)

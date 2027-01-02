@@ -20,7 +20,7 @@
 
 use super::*;
 
-use cloacina::dal::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::database::{DatabaseAdmin, TenantConfig};
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 
@@ -48,11 +48,9 @@ async fn the_compiler_status_counts_a_pending_package_of_a_tenant() {
     let tenant_db =
         cloacina::Database::try_new_with_schema(TEST_DB_URL, "cloacina", 2, Some(&tenant))
             .expect("tenant database");
-    let mut registry = WorkflowRegistryImpl::new(
-        UnifiedRegistryStorage::new(tenant_db.clone()),
-        tenant_db.clone(),
-    )
-    .expect("registry");
+    let mut registry =
+        WorkflowRegistryImpl::new(PackageBlobStore::new(tenant_db.clone()), tenant_db.clone())
+            .expect("registry");
     let package = std::fs::read(fixture_path("python-workflow.cloacina")).expect("fixture");
     registry
         .register_workflow_package(package)

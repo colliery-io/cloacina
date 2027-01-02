@@ -17,7 +17,7 @@
 //! Why a package has no build yet: `pending_reason` of the workflow detail
 //! (CLOACINA-T-1604, CLOACINA-T-1623).
 
-use cloacina::dal::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::registry::workflow_registry::{InspectedPackage, WorkflowRegistryImpl};
 use tracing::warn;
 
@@ -46,7 +46,7 @@ struct ServerBuild {
 /// The `pending_reason` of an inspected package of `tenant_id`.
 pub(super) async fn pending_reason_of(
     state: &AppState,
-    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    registry: &WorkflowRegistryImpl<PackageBlobStore>,
     tenant_id: &str,
     package: &InspectedPackage,
 ) -> Option<String> {

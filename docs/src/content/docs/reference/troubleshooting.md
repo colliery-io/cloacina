@@ -356,14 +356,14 @@ new package starts as `pending`, and a compiler must build it.
 
 ### "Package already exists"
 
-**Symptom:** `Package already exists: my_workflow v0.1.0 (the version in
-package.toml). Raise the version to upload a new one.`
+**Symptom:** `Package already exists: my_workflow v0.1.0. Set a new version
+number in package.toml and pack the package again.`
 
 **Cause:** each `(package_name, version)` pair is unique. The registry
 refuses the same version again, so that it does not replace a running
 package. A version whose build failed keeps its number: the registry refuses
-a second upload of it, for the same archive and for a new one. The version is `[package].version` of `package.toml`, not the
-version in `Cargo.toml`.
+a second upload of it, for the same files and for new ones. The version is
+`[package].version` of `package.toml`, not the version in `Cargo.toml`.
 
 **Fix:** increase the version in `package.toml`. In a Rust package, change
 it in `Cargo.toml` too: the pack refuses two different versions. To replace a version,
@@ -372,6 +372,39 @@ unregister it first (`runner.get_workflow_registry()`, then
 cannot unregister a package while it has active executions
 (`Package is in use: my_workflow v0.1.0 has 3 active executions`): wait for
 them, or cancel them.
+
+### "was stored by a release before 0.16.0"
+
+**Symptom:** `my_workflow v0.1.0 was stored by a release before 0.16.0, and
+that version number cannot be used again.`
+
+**Cause:** the upgrade to 0.16.0 does not carry the packages of 0.15.0 into
+the package catalog. The server refuses their version numbers, also for the
+same files.
+
+**Fix:** increase the version in `package.toml`, pack the package and upload it.
+
+### "is not a semantic version"
+
+**Symptom:** `The version "1.0" of my_workflow is not a semantic version.`
+
+**Cause:** the package catalog puts the versions of a package in order, so each
+version must be a [semantic version](https://semver.org/). A text such as
+`1.0`, `v1.0.0` or `2026-12` is not one.
+
+**Fix:** set `version` in `package.toml` to a number of the form
+`MAJOR.MINOR.PATCH`, for example `1.0.0`. `cloacinactl package validate` finds
+such a version before the upload.
+
+### "This server does not take a 'signature' field"
+
+**Symptom:** `400 signature_field_removed` at the upload of a signed package.
+
+**Cause:** a `cloacinactl` before 0.16.0 sends the signature next to the
+archive. This server reads it from the archive.
+
+**Fix:** install `cloacinactl` 0.16.0 or later. Pack the package again with
+`cloacinactl package pack --sign`, and upload the archive.
 
 ---
 

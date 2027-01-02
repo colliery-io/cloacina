@@ -70,7 +70,7 @@ match client.get_workflow("missing", None).await {
 `ClientError::Auth` (401, 403) and `ClientError::InvalidRequest` (400, 422) hold an `ApiErrorDetail`. It holds the `message` and the `code` of the server. `ClientError::code()` gives the code of these two variants and of `ClientError::Server`. Use the code to identify a refusal, because the message text can change:
 
 ```rust
-match client.upload_workflow_signed(package, &signature, None).await {
+match client.upload_workflow(package, None).await {
     Err(e) if e.code() == Some("untrusted_signer") => { /* add the key */ }
     other => { other?; }
 }

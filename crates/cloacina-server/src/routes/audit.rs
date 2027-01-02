@@ -396,7 +396,7 @@ pub(crate) async fn record_as(
 /// when the function cannot read the row back.
 pub async fn upload_detail(
     registry: &cloacina::registry::workflow_registry::WorkflowRegistryImpl<
-        cloacina::dal::UnifiedRegistryStorage,
+        cloacina::dal::PackageBlobStore,
     >,
     package_id: uuid::Uuid,
     content_hash: String,

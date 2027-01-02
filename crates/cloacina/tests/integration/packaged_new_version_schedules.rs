@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use cloacina::dal::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::registry::CronWorkflowRegistrar;
 use cloacina::registry::reconciler::{ReconcilerConfig, RegistryReconciler};
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
@@ -264,9 +264,8 @@ impl Server {
     }
 }
 
-fn registry(db: &Database) -> WorkflowRegistryImpl<UnifiedRegistryStorage> {
-    WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone())
-        .expect("registry")
+fn registry(db: &Database) -> WorkflowRegistryImpl<PackageBlobStore> {
+    WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone()).expect("registry")
 }
 
 /// The schedules of the fixture.

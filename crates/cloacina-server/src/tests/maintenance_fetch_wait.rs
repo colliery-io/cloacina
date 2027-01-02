@@ -25,7 +25,7 @@ use super::*;
 use crate::actuator::builds::{
     BuildCaps, BuildRows, DalBuildRows, MAX_BUILDS_PER_TENANT, plan_builds,
 };
-use cloacina::dal::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::database::{DatabaseAdmin, TenantConfig};
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 
@@ -54,11 +54,9 @@ async fn no_maintenance_build_starts_while_each_due_package_waits_for_its_fetch(
     let tenant_db =
         cloacina::Database::try_new_with_schema(TEST_DB_URL, "cloacina", 2, Some(&tenant))
             .expect("tenant database");
-    let mut registry = WorkflowRegistryImpl::new(
-        UnifiedRegistryStorage::new(tenant_db.clone()),
-        tenant_db.clone(),
-    )
-    .expect("registry");
+    let mut registry =
+        WorkflowRegistryImpl::new(PackageBlobStore::new(tenant_db.clone()), tenant_db.clone())
+            .expect("registry");
     let package = std::fs::read(fixture_path("python-workflow.cloacina")).expect("fixture");
     let id = registry
         .register_workflow_package(package)

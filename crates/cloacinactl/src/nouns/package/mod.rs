@@ -121,8 +121,8 @@ enum PackageVerb {
         /// current folder).
         #[arg(long)]
         out: Option<PathBuf>,
-        /// Sign the archive with this key file and write the signature
-        /// beside it, as <archive>.sig. The key file is an unencrypted
+        /// Sign the package with this key file and write the signature into
+        /// the archive, as package.sig. The key file is an unencrypted
         /// Ed25519 private key in PKCS#8 PEM (`openssl genpkey -algorithm
         /// ed25519`) that only its owner can read. The key stays on this
         /// machine.
@@ -143,10 +143,10 @@ enum PackageVerb {
         dir: PathBuf,
         #[arg(long)]
         release: bool,
-        /// Sign the archive with this key file and send the signature with
-        /// the upload. The key file is an unencrypted Ed25519 private key in
-        /// PKCS#8 PEM that only its owner can read. Only the signature goes
-        /// to the server.
+        /// Sign the package with this key file and write the signature into
+        /// the archive, as package.sig. The key file is an unencrypted
+        /// Ed25519 private key in PKCS#8 PEM that only its owner can read.
+        /// The key stays on this machine.
         #[arg(long, value_name = "KEY_FILE")]
         sign: Option<PathBuf>,
         /// Do not record the source of the package (see `package pack`).
@@ -157,15 +157,9 @@ enum PackageVerb {
         #[command(flatten)]
         unpack_limit: UnpackLimitArgs,
     },
-    /// Upload a pre-packed .cloacina archive. The signature file beside it
-    /// (<FILE>.sig, written by `package pack --sign`) is sent with it when
-    /// it is there.
-    Upload {
-        file: PathBuf,
-        /// Send this signature file with the archive, in place of <FILE>.sig.
-        #[arg(long, value_name = "SIG_FILE")]
-        signature: Option<PathBuf>,
-    },
+    /// Upload a pre-packed .cloacina archive. `package pack --sign` writes the
+    /// signature into the archive.
+    Upload { file: PathBuf },
     /// List installed packages.
     List {
         #[arg(long)]
@@ -219,7 +213,7 @@ impl PackageCmd {
                 unpack_limit,
             } => {
                 unpack_limit.apply()?;
-                validate::run(&path, python_version.as_deref())
+                validate::run(&path, python_version.as_deref()).await
             }
             PackageVerb::Build {
                 dir,
@@ -240,6 +234,7 @@ impl PackageCmd {
                     sign.as_deref(),
                     record_source(no_source),
                 )
+                .await
             }
             PackageVerb::Publish {
                 dir,
@@ -260,13 +255,7 @@ impl PackageCmd {
                 )
                 .await
             }
-            PackageVerb::Upload { file, signature } => {
-                let signature = match signature {
-                    Some(path) => sign::UploadSignature::File(path),
-                    None => sign::UploadSignature::Sidecar,
-                };
-                upload::run(globals, &file, Some(signature)).await
-            }
+            PackageVerb::Upload { file } => upload::run(globals, &file).await,
             PackageVerb::List {
                 filter,
                 needs_new_build,
@@ -344,9 +333,8 @@ mod tests {
     }
 
     /// CLOACINA-T-1062: on `pack` and `publish`, `--sign` takes the key file.
-    /// `upload` takes a signature file.
     #[test]
-    fn sign_and_signature_flags_are_read() {
+    fn the_sign_flag_is_read() {
         let cli = TestCli::try_parse_from(["t", "pack", "pkg", "--sign", "key.pem"]).unwrap();
         match cli.package.verb {
             PackageVerb::Pack { sign, .. } => assert_eq!(sign, Some(PathBuf::from("key.pem"))),
@@ -356,19 +344,6 @@ mod tests {
         match cli.package.verb {
             PackageVerb::Publish { sign, .. } => assert_eq!(sign, Some(PathBuf::from("key.pem"))),
             _ => panic!("not publish"),
-        }
-        let cli =
-            TestCli::try_parse_from(["t", "upload", "a.cloacina", "--signature", "a.sig"]).unwrap();
-        match cli.package.verb {
-            PackageVerb::Upload { signature, .. } => {
-                assert_eq!(signature, Some(PathBuf::from("a.sig")))
-            }
-            _ => panic!("not upload"),
-        }
-        let cli = TestCli::try_parse_from(["t", "upload", "a.cloacina"]).unwrap();
-        match cli.package.verb {
-            PackageVerb::Upload { signature, .. } => assert_eq!(signature, None),
-            _ => panic!("not upload"),
         }
     }
 

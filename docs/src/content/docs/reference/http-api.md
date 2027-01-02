@@ -334,29 +334,32 @@ actions and the fields.
 
 ### POST /v1/tenants/{tenant_id}/workflows
 
-The upload is multipart. The server reads the `file` and `signature` fields by
-name, in either order. The `signature` field is at most 16 KiB. It holds the
-JSON text of the `.sig` file that `cloacinactl package pack --sign` writes:
+The upload is multipart, with one field: `file`, the `.cloacina` archive. A
+signed package has its signature in the archive, as the file
+[`package.sig`](../package-signing-api/#the-file-packagesig). The server
+refuses an upload with a `signature` field (`400 signature_field_removed`): a
+`cloacinactl` before 0.16.0 sends one.
 
-```json
-{
-  "version": 1,
-  "algorithm": "ed25519",
-  "package_hash": "<SHA-256 of the archive, 64 hexadecimal characters>",
-  "key_fingerprint": "<SHA-256 of the signer's public key, 64 hexadecimal characters>",
-  "signature": "<the 64-byte Ed25519 signature of the hash, base64>",
-  "signed_at": "2026-11-27T12:00:00Z"
-}
-```
-
-The signer signs the 32 bytes of the SHA-256 of the archive. The signature
-does not cover `signed_at`, and the server does not keep it.
+The version must be a [semantic version](https://semver.org/), for example
+`1.0.0`. Another text gets `400 version_not_semver`.
 
 The new version is a **candidate**: it waits for its build. The version in
 service stays active and loaded until the build of the new version succeeds.
 Then the server swaps the two in one transaction. If the build fails, the old
-version stays in service. An upload of the same bytes returns the same
-`package_id`. You can upload a version number one time for each package.
+version stays in service.
+
+You can upload a version number one time for each package. An upload of the
+same version again gets one of these answers:
+
+- With the same files, while the version waits for its build or after a build
+  that succeeded: `201` with the same `package_id`.
+- With the same files and a signature of a new key, after the first key lost
+  its trust: `201` with the same `package_id`. The server replaces the archive.
+  It builds the version again when the version failed.
+- With other files, after a build that failed, or when a newer version replaced
+  it: `400 upload_failed`. Raise the version.
+- When a release before 0.16.0 stored the version:
+  `400 version_from_old_release`, also with the same files. Raise the version.
 
 Each server replica loads a version in service at its next reconcile pass.
 A request can need a workflow, graph, reactor or accumulator that its replica
@@ -452,7 +455,7 @@ error says so. The search reads only the tenant of the request.
   refuses a delete with `409 package_in_use`. Let the executions finish, or
   cancel them, then delete again.
 - A refused delete and a delete of a missing version write no audit row. A
-  later upload of the same bytes makes a new package row.
+  later upload of the same files makes a new package row.
 
 Each row of the versions list and the package detail carry `source`: the
 [`[metadata] source`](../package-manifest/#metadata-source) of the version's
@@ -790,31 +793,26 @@ Know them before you deploy `cloacina-server`.
 ### Signature verification
 
 The server does **not** sign packages. The publisher signs with its own
-private key (`cloacinactl package pack --sign`, `package publish --sign`), and
-sends the signature with the upload. The server checks it in this order:
+private key (`cloacinactl package pack --sign`, `package publish --sign`). The
+signature is the file `package.sig` of the archive. The server checks it in
+this order:
 
-1. With `--require-signatures`, the server refuses an upload with no
-   `signature` field: `403 signature_required`. Without it, an upload with no
+1. With `--require-signatures`, the server refuses an archive with no
+   `package.sig`: `403 signature_required`. Without it, an archive with no
    signature passes. In the two cases, the server checks a signature that the
-   upload sends.
-2. A field that is not a detached signature, or that names a version or an
-   algorithm that the server does not know, gets `400 malformed_signature`.
-3. The server compares the hash in the signature with the bytes of the same
-   request. A signature for other bytes gets `403 package_tampered`.
-4. The server looks for the signer in the [trusted keys](#trusted-keys) of the
-   tenant in the path first. Then, if `--verification-org-id` has a value, it
-   looks in the trusted keys of that verification org. The first list that
-   holds the key as a live key decides. With no `--verification-org-id`, each
-   tenant trusts only its own keys. A signer in neither list gets
-   `403 untrusted_signer`. A signer that a list holds only as revoked gets
-   `403 signer_revoked`.
-5. The server verifies the signature with the trusted key. A signature that
-   does not verify gets `403 invalid_signature`.
+   archive has.
+2. A `package.sig` that does not have 64 bytes gets `400 malformed_signature`.
+3. The server tries the live [trusted keys](#trusted-keys) of the tenant in the
+   path first. Then, if `--verification-org-id` has a value, it tries the
+   trusted keys of that verification org. The first key that made the signature
+   decides. With no `--verification-org-id`, each tenant trusts only its own
+   keys.
+4. When only a revoked key made the signature, the upload gets
+   `403 signer_revoked`. When no key made it, or when a file of the package
+   changed after the signature, the upload gets `403 untrusted_signer`.
 
-The server stores the signature of an accepted upload in the schema of the
-tenant, with the owner of its key list. With
-`--require-signatures`, the server verifies each package again when it loads
-the package. A revoke of a key does not unload a loaded package. See
+With `--require-signatures`, the server verifies each package again when it
+loads the package. A revoke of a key stops the packages that the key signed. See
 [Require signed packages](../../how-to/service/require-signed-packages/#how-the-server-checks-a-package-at-load).
 
 ### Metrics endpoint

@@ -21,7 +21,7 @@
 
 use serial_test::serial;
 
-use cloacina::dal::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::registry::traits::WorkflowRegistry;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 
@@ -96,7 +96,7 @@ fn create_test_storage(
     database: cloacina::Database,
 ) -> impl cloacina::registry::traits::RegistryStorage {
     // Use unified storage which works with both PostgreSQL and SQLite
-    UnifiedRegistryStorage::new(database)
+    PackageBlobStore::new(database)
 }
 
 #[tokio::test]

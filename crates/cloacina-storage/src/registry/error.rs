@@ -27,18 +27,56 @@ use thiserror::Error;
 /// to a storage error.
 #[derive(Debug, Error)]
 pub enum RegistryError {
-    /// A workflow package with the same name and version already exists.
-    /// The version is `[package].version` of the `package.toml` of the
-    /// package (CLOACINA-T-1506).
+    /// The version number is in use for different files, or for a version that
+    /// cannot come back. The version is `[package].version` of the
+    /// `package.toml` of the package (CLOACINA-T-1506).
     #[error(
-        "Package already exists: {package_name} v{version} (the version in package.toml). \
-         Raise the version to upload a new one."
+        "Package already exists: {package_name} v{version}. Set a new version number in \
+         package.toml and pack the package again."
     )]
     PackageExists {
         /// The name of the existing package
         package_name: String,
         /// The version that conflicts
         version: String,
+    },
+
+    /// A release before 0.16.0 stored the version. The registry keeps no
+    /// catalog entry for it, and nobody can use its number again, also not for
+    /// the same files (CLOACINA-T-1780).
+    #[error(
+        "{package_name} v{version} was stored by a release before 0.16.0, and that version \
+         number cannot be used again. Set a new version number in package.toml and pack the \
+         package again."
+    )]
+    VersionBeforeCatalog {
+        /// The name of the package
+        package_name: String,
+        /// The version of the package
+        version: String,
+    },
+
+    /// The version is not a semantic version (CLOACINA-T-1780).
+    #[error(
+        "The version {version:?} of {package_name} is not a semantic version. Set \
+         `version` in package.toml to a number of the form MAJOR.MINOR.PATCH, for example 1.0.0."
+    )]
+    InvalidVersion {
+        /// The name of the package
+        package_name: String,
+        /// The version of the package
+        version: String,
+    },
+
+    /// The signature of the package is missing or does not count
+    /// (CLOACINA-T-1780).
+    #[error("{reason}")]
+    AuthorRefused {
+        /// A fixed code for the answer to the upload: `signature_required`,
+        /// `malformed_signature`, `untrusted_signer` or `signer_revoked`.
+        code: &'static str,
+        /// What is wrong, and what to do.
+        reason: String,
     },
 
     /// The registry has no workflow package with this name and version.
@@ -125,9 +163,9 @@ pub enum RegistryError {
         message: String,
     },
 
-    /// A storage operation failed.
+    /// The storage of the package archives failed.
     #[error("Storage error: {0}")]
-    Storage(#[from] StorageError),
+    Storage(#[from] fidius_catalog::CatalogError),
 
     /// A database operation failed.
     #[error("Database error: {0}")]
@@ -154,69 +192,9 @@ pub enum RegistryError {
     Internal(String),
 }
 
-/// The error type of the storage backend operations.
-///
-/// It covers the errors of the binary storage layer. The backends are the
-/// database (PostgreSQL or SQLite) and the filesystem.
-#[derive(Debug, Error)]
-pub enum StorageError {
-    /// The connection to the storage backend failed.
-    #[error("Storage connection failed: {reason}")]
-    ConnectionFailed {
-        /// The connection error
-        reason: String,
-    },
-
-    /// The storage operation took longer than its time limit.
-    #[error("Storage operation timed out after {seconds} seconds")]
-    Timeout {
-        /// The time limit in seconds
-        seconds: u64,
-    },
-
-    /// The storage backend is full.
-    #[error("Storage quota exceeded: {used_bytes} / {quota_bytes} bytes used")]
-    QuotaExceeded {
-        /// The bytes in use
-        used_bytes: u64,
-        /// The maximum quota in bytes
-        quota_bytes: u64,
-    },
-
-    /// The backend found corrupt data.
-    #[error("Data corruption detected for ID {id}: {reason}")]
-    DataCorruption {
-        /// The ID of the corrupt data
-        id: String,
-        /// What is wrong with the data
-        reason: String,
-    },
-
-    /// The storage identifier is not valid.
-    #[error("Invalid storage ID: {id}")]
-    InvalidId {
-        /// The ID that is not valid
-        id: String,
-    },
-
-    /// Any other storage backend error.
-    #[error("Storage backend error: {0}")]
-    Backend(String),
-
-    /// A Diesel database operation failed.
-    #[error("Database error: {0}")]
-    Database(#[from] diesel::result::Error),
-}
-
 impl From<String> for RegistryError {
     fn from(s: String) -> Self {
         RegistryError::Internal(s)
-    }
-}
-
-impl From<String> for StorageError {
-    fn from(s: String) -> Self {
-        StorageError::Backend(s)
     }
 }
 

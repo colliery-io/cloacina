@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! A signed upload, end to end through the upload route (CLOACINA-T-1062,
-//! CLOACINA-A-0018). The signature is the `signature` field of the upload. The
-//! server stores the row in the schema of the tenant, with the `org_id` whose
-//! key matched. The reconciler of the tenant verifies the signature at load.
+//! A signed upload, end to end through the upload route (CLOACINA-A-0018,
+//! CLOACINA-T-1780). The signature is the file `package.sig` of the archive.
+//! The server stores the version in the catalog of the tenant. The reconciler
+//! of the tenant verifies the signature at load.
 //! These tests need Postgres, like the other router tests of this crate.
 //!
 //! Each test makes its own tenants (a schema each) and removes them. The test
@@ -27,21 +27,16 @@ use super::support::{cancel_packets, make_state_tenant, sql, task_on_agent, tena
 use super::*;
 use cloacina::registry::RegistryDal;
 
+use cloacina::cloacina_workflow_plugin::{fidius_core, unpack_limit};
 use cloacina::crypto::{GeneratedKeypair, generate_signing_keypair};
 use cloacina::dal::DAL;
 use cloacina::registry::reconciler::RegistryReconciler;
 use cloacina::registry::traits::WorkflowRegistry;
-use cloacina::security::{
-    DbKeyManager, DbPackageSigner, DetachedSignature, KeyManager, PackageSigner, tenant_org_id,
-};
-use sha2::{Digest, Sha256};
+use cloacina::security::{AuthorTrust, DbKeyManager, KeyManager, tenant_org_id};
+use diesel::prelude::*;
 
 /// The name of each trusted key that these tests add.
 const KEY_NAME: &str = "t1062-test-key";
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
 
 /// A real package archive: the upload registers it.
 fn package_bytes() -> Vec<u8> {
@@ -71,13 +66,26 @@ async fn clean_up(state: &AppState, tenants: &[&String]) {
     }
 }
 
-/// The detached signature of `bytes` by `keypair`, as `cloacinactl package
-/// pack --sign` writes it: the text of the `signature` field.
-fn sign(bytes: &[u8], keypair: &GeneratedKeypair) -> String {
-    DetachedSignature::sign(bytes, &keypair.private_key)
-        .expect("sign")
-        .to_json()
-        .expect("signature json")
+/// The package of `archive` with changes that `change` makes in its folder.
+pub(super) fn repack(archive: &[u8], change: impl FnOnce(&std::path::Path)) -> Vec<u8> {
+    let work = tempfile::tempdir().expect("temp dir");
+    let path = work.path().join("in.cloacina");
+    std::fs::write(&path, archive).expect("write the archive");
+    let source = unpack_limit::unpack_package(&path, work.path()).expect("unpack");
+    change(&source);
+    let out = work.path().join("out.cloacina");
+    fidius_core::package::pack_package(&source, Some(&out)).expect("pack");
+    std::fs::read(&out).expect("read the archive")
+}
+
+/// The same package with the signature of `keypair`, as `cloacinactl package
+/// pack --sign` writes it.
+pub(super) fn sign(archive: &[u8], keypair: &GeneratedKeypair) -> Vec<u8> {
+    repack(archive, |source| {
+        let digest = fidius_core::package::package_digest(source).expect("digest");
+        let signature = cloacina::crypto::sign_package(&digest, &keypair.private_key);
+        std::fs::write(source.join("package.sig"), signature.expect("sign")).expect("write");
+    })
 }
 
 /// The tenant trusts the key, through the route. Returns the key id.
@@ -117,6 +125,16 @@ async fn upload(
     tenant: &str,
     token: &str,
     bytes: &[u8],
+) -> (StatusCode, serde_json::Value) {
+    upload_with_field(state, tenant, token, bytes, None).await
+}
+
+/// An upload that can also have the field `signature` of an earlier client.
+async fn upload_with_field(
+    state: &AppState,
+    tenant: &str,
+    token: &str,
+    bytes: &[u8],
     signature: Option<&str>,
 ) -> (StatusCode, serde_json::Value) {
     let (boundary, body) = multipart_upload_body(bytes, signature);
@@ -133,24 +151,33 @@ async fn upload(
     send_request(build_router(state.clone()), req).await
 }
 
-/// Each signature row of the bytes in one schema: `(fingerprint, org)`. The
-/// `org` is `None` for a row that the server stored without one.
-async fn signature_rows(
-    database: &cloacina::Database,
-    bytes: &[u8],
-    orgs: &[cloacina::UniversalUuid],
-) -> (usize, Vec<(String, cloacina::UniversalUuid)>) {
-    let signer = DbPackageSigner::new(DAL::new(database.clone()));
-    let hash = sha256_hex(bytes);
-    let all = signer.find_signatures(&hash).await.expect("rows").len();
-    let for_orgs = signer
-        .find_signatures_for_orgs(&hash, orgs)
+/// The author signature of each version in the catalog of a tenant.
+async fn stored_signatures(tenant: &str) -> Vec<Option<Vec<u8>>> {
+    use cloacina::database::schema::unified::catalog_versions;
+    use cloacina::database::universal_types::UniversalBinary;
+
+    let conn = tenant_database(tenant).get_postgres_connection().await;
+    conn.expect("connection")
+        .interact(|conn| {
+            catalog_versions::table
+                .select(catalog_versions::author_signature)
+                .load::<Option<UniversalBinary>>(conn)
+        })
         .await
-        .expect("rows of the orgs")
+        .expect("interact")
+        .expect("read the versions")
         .into_iter()
-        .map(|(row, org)| (row.key_fingerprint, org))
-        .collect();
-    (all, for_orgs)
+        .map(|signature| signature.map(UniversalBinary::into_inner))
+        .collect()
+}
+
+/// The file `package.sig` of an archive.
+fn signature_of(archive: &[u8]) -> Option<Vec<u8>> {
+    let mut signature = None;
+    repack(archive, |source| {
+        signature = std::fs::read(source.join("package.sig")).ok();
+    });
+    signature
 }
 
 fn refused(answer: &(StatusCode, serde_json::Value), status: StatusCode, code: &str) -> bool {
@@ -160,12 +187,11 @@ fn refused(answer: &(StatusCode, serde_json::Value), status: StatusCode, code: &
 // ----- the upload route -----
 
 /// With signatures required, the server accepts an upload that a trusted key
-/// of the tenant signed. The row is in the schema of the tenant, with the
-/// `org_id` of the tenant, and not in the admin schema. The audit row names
-/// the signer.
+/// of the tenant signed. The catalog of the tenant has the signature. The
+/// audit row names the signer.
 #[tokio::test]
 #[serial]
-async fn a_signed_upload_by_a_key_of_the_tenant_is_accepted_and_the_row_has_the_tenant_org() {
+async fn a_signed_upload_by_a_key_of_the_tenant_is_accepted() {
     let state = state_with(true, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
@@ -175,18 +201,12 @@ async fn a_signed_upload_by_a_key_of_the_tenant_is_accepted_and_the_row_has_the_
     trust(&state, &tenant, &token, &keypair).await;
 
     let bytes = package_bytes();
-    let signature = sign(&bytes, &keypair);
-    let answer = upload(&state, &tenant, &token, &bytes, Some(&signature)).await;
+    let signed = sign(&bytes, &keypair);
+    let answer = upload(&state, &tenant, &token, &signed).await;
     assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
     let package_id = answer.1["package_id"].as_str().expect("package id");
 
-    // One row, in the tenant's schema, for the tenant's org.
-    let (all, for_org) = signature_rows(&tenant_database(&tenant), &bytes, &[org]).await;
-    assert_eq!(all, 1);
-    assert_eq!(for_org, vec![(keypair.fingerprint.clone(), org)]);
-    // The admin schema holds no row for this tenant.
-    let (_, in_admin) = signature_rows(&state.database, &bytes, &[org]).await;
-    assert!(in_admin.is_empty(), "{in_admin:?}");
+    assert_eq!(stored_signatures(&tenant).await, [signature_of(&signed)]);
 
     // The audit row of the upload names the signer and the org that trusts it.
     let req = axum::http::Request::builder()
@@ -208,10 +228,10 @@ async fn a_signed_upload_by_a_key_of_the_tenant_is_accepted_and_the_row_has_the_
     );
     assert_eq!(row["detail"]["signer_trusted_by_org"], org.to_string());
 
-    // The same bytes again, signed by the same key: still one row.
-    let _ = upload(&state, &tenant, &token, &bytes, Some(&signature)).await;
-    let (all, _) = signature_rows(&tenant_database(&tenant), &bytes, &[org]).await;
-    assert_eq!(all, 1);
+    // The same bytes again change nothing.
+    let again = upload(&state, &tenant, &token, &signed).await;
+    assert_eq!(again, answer);
+    assert_eq!(stored_signatures(&tenant).await.len(), 1);
 
     clean_up(&state, &[&tenant]).await;
 }
@@ -227,23 +247,20 @@ async fn a_signed_upload_after_the_tenant_runner_stops_is_stored() {
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
     let tenant = make_state_tenant(&cleanup, &state, "t1062", "stopped").await;
-    let org = tenant_org_id(&tenant);
     let keypair = generate_signing_keypair();
     trust(&state, &tenant, &token, &keypair).await;
     let bytes = package_bytes();
-    let signature = sign(&bytes, &keypair);
+    let signed = sign(&bytes, &keypair);
 
-    let answer = upload(&state, &tenant, &token, &bytes, Some(&signature)).await;
+    let answer = upload(&state, &tenant, &token, &signed).await;
     assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
     assert!(state.tenant_runners.contains(&tenant).await);
     let stopped = state.tenant_runners.shutdown_all().await;
     assert!(stopped.values().all(|r| r.is_ok()), "{stopped:?}");
 
-    let answer = upload(&state, &tenant, &token, &bytes, Some(&signature)).await;
+    let answer = upload(&state, &tenant, &token, &signed).await;
     assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
-    let (all, for_org) = signature_rows(&tenant_database(&tenant), &bytes, &[org]).await;
-    assert_eq!(all, 1);
-    assert_eq!(for_org, vec![(keypair.fingerprint.clone(), org)]);
+    assert_eq!(stored_signatures(&tenant).await.len(), 1);
 
     clean_up(&state, &[&tenant]).await;
 }
@@ -257,13 +274,12 @@ async fn each_refused_upload_has_its_own_code() {
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
     let tenant = make_state_tenant(&cleanup, &state, "t1062", "refuse").await;
-    let org = tenant_org_id(&tenant);
     let trusted = generate_signing_keypair();
     trust(&state, &tenant, &token, &trusted).await;
     let bytes = package_bytes();
 
     // No signature.
-    let answer = upload(&state, &tenant, &token, &bytes, None).await;
+    let answer = upload(&state, &tenant, &token, &bytes).await;
     assert!(
         refused(&answer, StatusCode::FORBIDDEN, "signature_required"),
         "{answer:?}"
@@ -271,14 +287,7 @@ async fn each_refused_upload_has_its_own_code() {
 
     // Signed by a key nobody trusts.
     let stranger = generate_signing_keypair();
-    let answer = upload(
-        &state,
-        &tenant,
-        &token,
-        &bytes,
-        Some(&sign(&bytes, &stranger)),
-    )
-    .await;
+    let answer = upload(&state, &tenant, &token, &sign(&bytes, &stranger)).await;
     assert!(
         refused(&answer, StatusCode::FORBIDDEN, "untrusted_signer"),
         "{answer:?}"
@@ -289,115 +298,95 @@ async fn each_refused_upload_has_its_own_code() {
     let other_tenant = format!("t1062_other_{}", uuid::Uuid::new_v4().simple());
     let others_key = generate_signing_keypair();
     trust(&state, &other_tenant, &token, &others_key).await;
-    let answer = upload(
-        &state,
-        &tenant,
-        &token,
-        &bytes,
-        Some(&sign(&bytes, &others_key)),
-    )
-    .await;
+    let answer = upload(&state, &tenant, &token, &sign(&bytes, &others_key)).await;
     assert!(
         refused(&answer, StatusCode::FORBIDDEN, "untrusted_signer"),
         "{answer:?}"
     );
 
-    // A bad signature: the trusted key's fingerprint and the right hash, and
-    // signature bytes that the key did not make.
-    let mut forged = DetachedSignature::sign(&bytes, &trusted.private_key).expect("sign");
-    forged.signature = DetachedSignature::sign(&bytes, &stranger.private_key)
-        .expect("sign")
-        .signature;
-    let answer = upload(
-        &state,
-        &tenant,
-        &token,
-        &bytes,
-        Some(&forged.to_json().unwrap()),
-    )
-    .await;
+    // The signature of the trusted key in an archive with other files.
+    let changed = repack(&sign(&bytes, &trusted), |source| {
+        std::fs::write(source.join("added.txt"), "x").expect("add a file");
+    });
+    let answer = upload(&state, &tenant, &token, &changed).await;
     assert!(
-        refused(&answer, StatusCode::FORBIDDEN, "invalid_signature"),
+        refused(&answer, StatusCode::FORBIDDEN, "untrusted_signer"),
         "{answer:?}"
     );
 
-    // A signature of the trusted key for other bytes.
-    let answer = upload(
-        &state,
-        &tenant,
-        &token,
-        &bytes,
-        Some(&sign(b"t1062 other bytes", &trusted)),
-    )
-    .await;
-    assert!(
-        refused(&answer, StatusCode::FORBIDDEN, "package_tampered"),
-        "{answer:?}"
-    );
-
-    // A field that is no signature, and a signature format this server does
-    // not know.
-    let answer = upload(&state, &tenant, &token, &bytes, Some("not a signature")).await;
+    // A file `package.sig` that is no signature.
+    let malformed = repack(&bytes, |source| {
+        std::fs::write(source.join("package.sig"), "not a signature").expect("write");
+    });
+    let answer = upload(&state, &tenant, &token, &malformed).await;
     assert!(
         refused(&answer, StatusCode::BAD_REQUEST, "malformed_signature"),
         "{answer:?}"
     );
-    let mut other_algorithm = DetachedSignature::sign(&bytes, &trusted.private_key).expect("sign");
-    other_algorithm.algorithm = "rsa".to_string();
-    let answer = upload(
-        &state,
-        &tenant,
-        &token,
-        &bytes,
-        Some(&other_algorithm.to_json().unwrap()),
-    )
-    .await;
+
+    // The field of `cloacinactl` before 0.16.0, also with a good archive.
+    let signed = sign(&bytes, &trusted);
+    let answer = upload_with_field(&state, &tenant, &token, &signed, Some("{}")).await;
     assert!(
-        refused(&answer, StatusCode::BAD_REQUEST, "malformed_signature"),
+        refused(&answer, StatusCode::BAD_REQUEST, "signature_field_removed"),
         "{answer:?}"
     );
+    let text = answer.1["error"].as_str().expect("error");
+    assert!(text.contains("`cloacinactl` 0.16.0"), "{text}");
+
+    // A version that is not semver.
+    let version = repack(&bytes, |source| set_version(source, "2026.1"));
+    let answer = upload(&state, &tenant, &token, &sign(&version, &trusted)).await;
+    assert!(
+        refused(&answer, StatusCode::BAD_REQUEST, "version_not_semver"),
+        "{answer:?}"
+    );
+    let text = answer.1["error"].as_str().expect("error");
+    assert!(text.contains("2026.1"), "{text}");
 
     // Signed by a key the tenant revoked.
     let revoked = generate_signing_keypair();
     let revoked_id = trust(&state, &tenant, &token, &revoked).await;
     revoke(&state, &tenant, &token, &revoked_id).await;
-    let answer = upload(
-        &state,
-        &tenant,
-        &token,
-        &bytes,
-        Some(&sign(&bytes, &revoked)),
-    )
-    .await;
+    let answer = upload(&state, &tenant, &token, &sign(&bytes, &revoked)).await;
     assert!(
         refused(&answer, StatusCode::FORBIDDEN, "signer_revoked"),
         "{answer:?}"
     );
 
-    // None of them stored a row.
-    let (all, _) = signature_rows(&tenant_database(&tenant), &bytes, &[org]).await;
-    assert_eq!(all, 0, "a refused upload stored a signature row");
+    // None of them stored a version.
+    assert!(stored_signatures(&tenant).await.is_empty());
 
     // The trusted key still passes.
-    let answer = upload(
-        &state,
-        &tenant,
-        &token,
-        &bytes,
-        Some(&sign(&bytes, &trusted)),
-    )
-    .await;
+    let answer = upload(&state, &tenant, &token, &sign(&bytes, &trusted)).await;
     assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
 
     clean_up(&state, &[&tenant]).await;
 }
 
-/// Two tenants upload the same bytes, each signed by its own key. Each tenant
-/// keeps its own row, with its own `org_id`. One tenant does not accept the
-/// signature of the other tenant.
+/// The packages that the list route shows for a tenant.
+async fn package_names(state: &AppState, tenant: &str, token: &str) -> Vec<String> {
+    let req = axum::http::Request::builder()
+        .method("GET")
+        .uri(format!(
+            "/v1/tenants/{tenant}/workflows?include_unbuilt=true"
+        ))
+        .header("Authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send_request(build_router(state.clone()), req).await;
+    assert_eq!(status, StatusCode::OK, "body: {body:?}");
+    let items = body["items"].as_array().expect("items");
+    let name = |item: &serde_json::Value| item["package_name"].as_str().unwrap().to_string();
+    items.iter().map(name).collect()
+}
+
+/// Two tenants upload the same package, each signed by its own key. Each tenant
+/// has its own catalog, and sees no version of the other one. One tenant does
+/// not accept the signature of the other tenant.
 #[tokio::test]
 #[serial]
-async fn the_same_bytes_in_two_tenants_keep_two_rows() {
+async fn each_tenant_has_its_own_catalog() {
     let state = state_with(true, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
@@ -408,62 +397,50 @@ async fn the_same_bytes_in_two_tenants_keep_two_rows() {
     trust(&state, &first, &token, &first_key).await;
     trust(&state, &second, &token, &second_key).await;
     let bytes = package_bytes();
-    let orgs = [tenant_org_id(&first), tenant_org_id(&second)];
 
     // The first tenant's signature is no use to the second tenant.
-    let first_signature = sign(&bytes, &first_key);
-    let answer = upload(&state, &second, &token, &bytes, Some(&first_signature)).await;
+    let first_archive = sign(&bytes, &first_key);
+    let answer = upload(&state, &second, &token, &first_archive).await;
     assert!(
         refused(&answer, StatusCode::FORBIDDEN, "untrusted_signer"),
         "{answer:?}"
     );
 
-    let answer = upload(&state, &first, &token, &bytes, Some(&first_signature)).await;
+    let answer = upload(&state, &first, &token, &first_archive).await;
     assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
     // The upload of the first tenant gave the second tenant nothing.
-    let (all, _) = signature_rows(&tenant_database(&second), &bytes, &orgs).await;
-    assert_eq!(all, 0);
-    let answer = upload(&state, &second, &token, &bytes, None).await;
+    assert!(stored_signatures(&second).await.is_empty());
+    assert!(package_names(&state, &second, &token).await.is_empty());
+    assert_eq!(package_names(&state, &first, &token).await.len(), 1);
+    let answer = upload(&state, &second, &token, &bytes).await;
     assert!(
         refused(&answer, StatusCode::FORBIDDEN, "signature_required"),
         "{answer:?}"
     );
 
-    let answer = upload(
-        &state,
-        &second,
-        &token,
-        &bytes,
-        Some(&sign(&bytes, &second_key)),
-    )
-    .await;
+    let answer = upload(&state, &second, &token, &sign(&bytes, &second_key)).await;
     assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
 
-    // Two rows: one in each schema, each with its tenant's org and key.
-    let (all, rows) = signature_rows(&tenant_database(&first), &bytes, &orgs).await;
-    assert_eq!(all, 1);
-    assert_eq!(rows, vec![(first_key.fingerprint.clone(), orgs[0])]);
-    let (all, rows) = signature_rows(&tenant_database(&second), &bytes, &orgs).await;
-    assert_eq!(all, 1);
-    assert_eq!(rows, vec![(second_key.fingerprint.clone(), orgs[1])]);
+    for (tenant, key) in [(&first, &first_key), (&second, &second_key)] {
+        let signed = sign(&bytes, key);
+        assert_eq!(stored_signatures(tenant).await, [signature_of(&signed)]);
+    }
 
     clean_up(&state, &[&first, &second]).await;
 }
 
 /// The fallback to the verification org of the server. A key of the
-/// verification org signs for each tenant, and the row holds the verification
-/// org. A key that the tenant revoked, but that is live in the verification
+/// verification org signs for each tenant. A key that the tenant revoked, but that is live in the verification
 /// org, still passes. When the verification org revokes the key, the server
 /// refuses it.
 #[tokio::test]
 #[serial]
-async fn a_key_of_the_server_org_signs_for_a_tenant_and_the_row_has_the_server_org() {
+async fn a_key_of_the_server_org_signs_for_a_tenant() {
     let server_org = cloacina::UniversalUuid::new_v4();
     let state = state_with(true, Some(server_org)).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
     let tenant = make_state_tenant(&cleanup, &state, "t1062", "srv").await;
-    let tenant_org = tenant_org_id(&tenant);
     let keypair = generate_signing_keypair();
     let km = DbKeyManager::new(DAL::new(state.database.clone()));
     let server_key = km
@@ -472,60 +449,23 @@ async fn a_key_of_the_server_org_signs_for_a_tenant_and_the_row_has_the_server_o
         .expect("trust the key in the server org");
 
     let bytes = package_bytes();
-    let signature = sign(&bytes, &keypair);
-    let answer = upload(&state, &tenant, &token, &bytes, Some(&signature)).await;
+    let signed = sign(&bytes, &keypair);
+    let answer = upload(&state, &tenant, &token, &signed).await;
     assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
-    let (all, rows) =
-        signature_rows(&tenant_database(&tenant), &bytes, &[tenant_org, server_org]).await;
-    assert_eq!(all, 1);
-    assert_eq!(rows, vec![(keypair.fingerprint.clone(), server_org)]);
 
-    // The tenant trusts the same key: the tenant's org is asked first, and
-    // the row now carries it.
+    // The tenant trusts the same key and revokes it. The server org still holds
+    // it live.
     let tenant_key = trust(&state, &tenant, &token, &keypair).await;
-    let _ = upload(&state, &tenant, &token, &bytes, Some(&signature)).await;
-    let (all, rows) =
-        signature_rows(&tenant_database(&tenant), &bytes, &[tenant_org, server_org]).await;
-    assert_eq!(all, 1);
-    assert_eq!(rows, vec![(keypair.fingerprint.clone(), tenant_org)]);
-
-    // The tenant revokes it; the server org still holds it live: it passes,
-    // by the server org.
     revoke(&state, &tenant, &token, &tenant_key).await;
-    let other_bytes = format!("t1062 server org payload {}", uuid::Uuid::new_v4()).into_bytes();
-    let answer = upload(
-        &state,
-        &tenant,
-        &token,
-        &other_bytes,
-        Some(&sign(&other_bytes, &keypair)),
-    )
-    .await;
-    // The bytes are no archive: 400 `upload_failed` is past the check.
-    assert!(
-        refused(&answer, StatusCode::BAD_REQUEST, "upload_failed"),
-        "{answer:?}"
-    );
-    let (_, rows) = signature_rows(
-        &tenant_database(&tenant),
-        &other_bytes,
-        &[tenant_org, server_org],
-    )
-    .await;
-    assert_eq!(rows, vec![(keypair.fingerprint.clone(), server_org)]);
+    let later = sign(&later_version_bytes(), &keypair);
+    let answer = upload(&state, &tenant, &token, &later).await;
+    assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
 
     // Revoked in the server org too: refused.
     km.revoke_trusted_key(server_org, server_key.id)
         .await
         .expect("revoke in the server org");
-    let answer = upload(
-        &state,
-        &tenant,
-        &token,
-        &other_bytes,
-        Some(&sign(&other_bytes, &keypair)),
-    )
-    .await;
+    let answer = upload(&state, &tenant, &token, &later).await;
     assert!(
         refused(&answer, StatusCode::FORBIDDEN, "signer_revoked"),
         "{answer:?}"
@@ -535,43 +475,38 @@ async fn a_key_of_the_server_org_signs_for_a_tenant_and_the_row_has_the_server_o
 }
 
 /// With signatures not required, an upload with no signature works as before.
-/// The server still checks a signature that the upload sends. It stores a good
+/// The server still checks a signature that the archive has. It stores a good
 /// one and refuses a bad one.
 #[tokio::test]
 #[serial]
-async fn with_signatures_off_an_unsigned_upload_passes_and_a_sent_signature_is_checked() {
+async fn with_signatures_off_an_unsigned_upload_passes_and_a_signature_is_checked() {
     let state = state_with(false, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
     let unsigned = make_state_tenant(&cleanup, &state, "t1062", "off_a").await;
-    let signed = make_state_tenant(&cleanup, &state, "t1062", "off_b").await;
+    let signed_in = make_state_tenant(&cleanup, &state, "t1062", "off_b").await;
     let bytes = package_bytes();
 
-    // An old client: no field.
-    let answer = upload(&state, &unsigned, &token, &bytes, None).await;
+    let answer = upload(&state, &unsigned, &token, &bytes).await;
     assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
-    let org = tenant_org_id(&unsigned);
-    let (all, _) = signature_rows(&tenant_database(&unsigned), &bytes, &[org]).await;
-    assert_eq!(all, 0);
+    assert_eq!(stored_signatures(&unsigned).await, [None]);
 
-    // A signature by a key the tenant does not trust: refused.
+    // The signature of a key the tenant does not trust: refused.
     let keypair = generate_signing_keypair();
-    let signature = sign(&bytes, &keypair);
-    let answer = upload(&state, &signed, &token, &bytes, Some(&signature)).await;
+    let signed = sign(&bytes, &keypair);
+    let answer = upload(&state, &signed_in, &token, &signed).await;
     assert!(
         refused(&answer, StatusCode::FORBIDDEN, "untrusted_signer"),
         "{answer:?}"
     );
 
-    // Trusted: accepted, and the row is stored.
-    trust(&state, &signed, &token, &keypair).await;
-    let answer = upload(&state, &signed, &token, &bytes, Some(&signature)).await;
+    // Trusted: accepted, and the signature is stored.
+    trust(&state, &signed_in, &token, &keypair).await;
+    let answer = upload(&state, &signed_in, &token, &signed).await;
     assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
-    let org = tenant_org_id(&signed);
-    let (_, rows) = signature_rows(&tenant_database(&signed), &bytes, &[org]).await;
-    assert_eq!(rows, vec![(keypair.fingerprint.clone(), org)]);
+    assert_eq!(stored_signatures(&signed_in).await, [signature_of(&signed)]);
 
-    clean_up(&state, &[&unsigned, &signed]).await;
+    clean_up(&state, &[&unsigned, &signed_in]).await;
 }
 
 // ----- the load check -----
@@ -597,7 +532,7 @@ fn tenant_reconciler(
     let database = tenant_database(tenant);
     let registry: Arc<dyn WorkflowRegistry> = Arc::new(
         DAL::new(database.clone())
-            .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database)),
+            .workflow_registry(cloacina::dal::PackageBlobStore::new(database)),
     );
     let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     RegistryReconciler::new(registry, config.reconciler_config(), shutdown_rx)
@@ -610,7 +545,7 @@ fn tenant_reconciler(
 async fn mark_built(tenant: &str, package_id: uuid::Uuid) {
     let database = tenant_database(tenant);
     let registry = DAL::new(database.clone())
-        .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database));
+        .workflow_registry(cloacina::dal::PackageBlobStore::new(database));
     registry.claim_next_build().await.expect("claim the build");
     registry
         .mark_build_success(package_id, Vec::new())
@@ -646,14 +581,7 @@ async fn a_signed_package_passes_the_load_check_and_is_refused_after_a_revoke_an
     let key_id = trust(&state, &tenant, &token, &keypair).await;
 
     let bytes = package_bytes();
-    let answer = upload(
-        &state,
-        &tenant,
-        &token,
-        &bytes,
-        Some(&sign(&bytes, &keypair)),
-    )
-    .await;
+    let answer = upload(&state, &tenant, &token, &sign(&bytes, &keypair)).await;
     assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
     let package_id =
         uuid::Uuid::parse_str(answer.1["package_id"].as_str().expect("package id")).expect("uuid");
@@ -793,7 +721,7 @@ fn replica_on(
     let database = tenant_database(tenant);
     let registry: Arc<dyn WorkflowRegistry> = Arc::new(
         DAL::new(database.clone())
-            .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database))
+            .workflow_registry(cloacina::dal::PackageBlobStore::new(database))
             .with_dispatcher(Some(&dispatcher)),
     );
     let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -857,7 +785,7 @@ async fn running_execution(tenant: &str, package_name: &str) -> cloacina::Univer
 async fn package_name_of(tenant: &str, package_id: uuid::Uuid) -> String {
     let database = tenant_database(tenant);
     let registry = DAL::new(database.clone())
-        .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database));
+        .workflow_registry(cloacina::dal::PackageBlobStore::new(database));
     registry
         .inspect_package_by_id(package_id)
         .await
@@ -902,7 +830,7 @@ async fn mark_built_described(tenant: &str, package_id: uuid::Uuid) {
     mark_built(tenant, package_id).await;
     let database = tenant_database(tenant);
     let registry = DAL::new(database.clone())
-        .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database));
+        .workflow_registry(cloacina::dal::PackageBlobStore::new(database));
     assert!(
         registry
             .store_package_description(package_id, &t1119_document())
@@ -922,7 +850,7 @@ async fn upload_signed_described(
     keypair: &GeneratedKeypair,
 ) -> uuid::Uuid {
     let bytes = package_bytes();
-    let answer = upload(state, tenant, token, &bytes, Some(&sign(&bytes, keypair))).await;
+    let answer = upload(state, tenant, token, &sign(&bytes, keypair)).await;
     assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
     let package_id =
         uuid::Uuid::parse_str(answer.1["package_id"].as_str().expect("package id")).expect("uuid");
@@ -936,7 +864,7 @@ async fn upload_signed_described(
 async fn build_state(tenant: &str, package_id: uuid::Uuid) -> (String, Option<String>) {
     let database = tenant_database(tenant);
     let registry = DAL::new(database.clone())
-        .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database));
+        .workflow_registry(cloacina::dal::PackageBlobStore::new(database));
     let row = registry
         .inspect_package_by_id(package_id)
         .await
@@ -1308,22 +1236,16 @@ async fn a_key_that_nobody_trusted_yet_refuses_nothing_for_good() {
     let cleanup = Cleanup::new();
     let tenant = make_state_tenant(&cleanup, &state, "t1745", "untrusted").await;
     let keypair = generate_signing_keypair();
-    let bytes = package_bytes();
-    let answer = upload(&state, &tenant, &token, &bytes, None).await;
-    assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
-    let package_id =
-        uuid::Uuid::parse_str(answer.1["package_id"].as_str().expect("package id")).expect("uuid");
-    let _ = state.tenant_runners.shutdown_all().await;
-    mark_built_described(&tenant, package_id).await;
+    trust(&state, &tenant, &token, &keypair).await;
+    let package_id = upload_signed_described(&state, &tenant, &token, &keypair).await;
     let run = running_execution(&tenant, &package_name_of(&tenant, package_id).await).await;
-    let signer = DbPackageSigner::new(DAL::new(tenant_database(&tenant)));
-    let row = signer
-        .sign_package_data(&bytes, &keypair.private_key, &keypair.public_key)
-        .expect("sign");
-    signer
-        .store_signature_for_org(tenant_org_id(&tenant), &row)
-        .await
-        .expect("store the signature");
+    // As if no person had trusted the key.
+    let fingerprint = &keypair.fingerprint;
+    sql(
+        &state,
+        format!("DELETE FROM trusted_keys WHERE key_fingerprint = '{fingerprint}'"),
+    )
+    .await;
 
     let (reconciler, _runtime) = replica(&state, &tenant, None);
     let result = reconciler.reconcile().await.expect("reconcile");
@@ -1478,28 +1400,24 @@ async fn two_replicas_that_see_a_revoke_at_the_same_time_cancel_each_run_once() 
 
 /// The Python fixture packed again as version 99.0.0 of its package.
 fn later_version_bytes() -> Vec<u8> {
-    use cloacina::cloacina_workflow_plugin::{fidius_core, unpack_limit};
+    repack(&package_bytes(), |source| set_version(source, "99.0.0"))
+}
 
-    let work = tempfile::tempdir().expect("temp dir");
-    let source =
-        unpack_limit::unpack_package(&fixture_path("python-workflow.cloacina"), work.path())
-            .expect("unpack the fixture");
+/// Writes `version` into the `package.toml` of a package folder.
+fn set_version(source: &std::path::Path, version: &str) {
     let manifest_path = source.join("package.toml");
     let manifest: String = std::fs::read_to_string(&manifest_path)
         .expect("read package.toml")
         .lines()
         .map(|line| {
             if line.starts_with("version = ") {
-                "version = \"99.0.0\"\n".to_string()
+                format!("version = \"{version}\"\n")
             } else {
                 format!("{line}\n")
             }
         })
         .collect();
     std::fs::write(&manifest_path, manifest).expect("write package.toml");
-    let archive = work.path().join("later.cloacina");
-    fidius_core::package::pack_package(&source, Some(&archive)).expect("pack the fixture");
-    std::fs::read(&archive).expect("read the archive")
 }
 
 /// CLOACINA-T-1745: a later version, which a live key signed, replaced the
@@ -1526,14 +1444,7 @@ async fn a_revoke_cancels_the_runs_of_a_replaced_version_and_no_run_of_the_later
     let on_old = task_on_agent(&state, &dal, &tenant, old_run).await;
 
     let bytes = later_version_bytes();
-    let answer = upload(
-        &state,
-        &tenant,
-        &token,
-        &bytes,
-        Some(&sign(&bytes, &new_key)),
-    )
-    .await;
+    let answer = upload(&state, &tenant, &token, &sign(&bytes, &new_key)).await;
     assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
     let later =
         uuid::Uuid::parse_str(answer.1["package_id"].as_str().expect("package id")).expect("uuid");
@@ -1559,7 +1470,7 @@ async fn a_revoke_cancels_the_runs_of_a_replaced_version_and_no_run_of_the_later
     assert!(cancel_packets(&state, &on_new.recipient).await.is_empty());
     let database = tenant_database(&tenant);
     let versions = DAL::new(database.clone())
-        .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database))
+        .workflow_registry(cloacina::dal::PackageBlobStore::new(database))
         .list_package_versions(&package_name)
         .await
         .expect("versions");
@@ -1619,39 +1530,20 @@ async fn a_revoke_of_a_server_org_key_reaches_each_tenant_it_signed_for() {
     clean_up(&state, &[&first, &second]).await;
 }
 
-/// Two trusted keys of the tenant sign the same bytes. A revoke of one key
-/// leaves a valid signature by the other key, and the package keeps running.
+/// A revoke ends a version. The same files with the signature of a live key
+/// bring the version back: it waits for a build, and then it loads.
 #[tokio::test]
 #[serial]
-async fn a_package_with_a_second_live_signature_keeps_running() {
+async fn a_new_signature_brings_a_refused_version_back() {
     let state = state_with(true, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let tenant = make_state_tenant(&cleanup, &state, "t1062", "second").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1780", "second").await;
     let old_key = generate_signing_keypair();
     let new_key = generate_signing_keypair();
     let old_id = trust(&state, &tenant, &token, &old_key).await;
     trust(&state, &tenant, &token, &new_key).await;
-    // The same bytes twice, signed by each key: two signature rows.
-    let bytes = package_bytes();
-    let mut ids = Vec::new();
-    for key in [&old_key, &new_key] {
-        let answer = upload(&state, &tenant, &token, &bytes, Some(&sign(&bytes, key))).await;
-        assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
-        ids.push(
-            answer.1["package_id"]
-                .as_str()
-                .expect("package id")
-                .to_string(),
-        );
-    }
-    assert_eq!(ids[0], ids[1], "the same bytes are one package");
-    let package_id = uuid::Uuid::parse_str(&ids[0]).expect("uuid");
-    let _ = state.tenant_runners.shutdown_all().await;
-    mark_built_described(&tenant, package_id).await;
-    let org = tenant_org_id(&tenant);
-    let (_, rows) = signature_rows(&tenant_database(&tenant), &bytes, &[org]).await;
-    assert_eq!(rows.len(), 2, "{rows:?}");
+    let package_id = upload_signed_described(&state, &tenant, &token, &old_key).await;
 
     let (reconciler, runtime) = replica(&state, &tenant, None);
     let result = reconciler.reconcile().await.expect("reconcile");
@@ -1662,10 +1554,17 @@ async fn a_package_with_a_second_live_signature_keeps_running() {
         .reconcile()
         .await
         .expect("reconcile after the revoke");
-    assert!(result.packages_unloaded.is_empty(), "{result:?}");
+    assert!(result.packages_loaded.is_empty(), "{result:?}");
+    assert!(runtime.get_workflow(T1119_WORKFLOW).is_none());
+    assert_eq!(build_state(&tenant, package_id).await.0, "failed");
+
+    let again = upload_signed_described(&state, &tenant, &token, &new_key).await;
+    assert_eq!(again, package_id);
+    let signed = sign(&package_bytes(), &new_key);
+    assert_eq!(stored_signatures(&tenant).await, [signature_of(&signed)]);
+    let result = reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(result.packages_loaded, vec![package_id], "{result:?}");
     assert!(runtime.get_workflow(T1119_WORKFLOW).is_some());
-    assert_eq!(build_state(&tenant, package_id).await.0, "success");
-    assert!(signer_revoked_rows(&state, &tenant).await.is_empty());
 
     clean_up(&state, &[&tenant]).await;
 }
@@ -1787,57 +1686,6 @@ async fn a_revoke_of_the_trust_acl_unloads_the_package_and_cancels_its_runs() {
     clean_up(&state, &[&tenant]).await;
 }
 
-/// Two keys sign the same bytes: a key trusted through a trust ACL, and a live
-/// key of the tenant. The ACL revoke leaves a valid signature, and the package
-/// keeps running.
-#[tokio::test]
-#[serial]
-async fn a_trust_acl_revoke_keeps_a_package_that_a_live_key_also_signs() {
-    let state = state_with(true, None).await;
-    let token = create_test_api_key(&state).await;
-    let cleanup = Cleanup::new();
-    let tenant = make_state_tenant(&cleanup, &state, "t1062", "acl_second").await;
-    let child_key = generate_signing_keypair();
-    let tenant_key = generate_signing_keypair();
-    let (child_org, _) = trust_through_acl(&state, &tenant, &child_key).await;
-    trust(&state, &tenant, &token, &tenant_key).await;
-    let bytes = package_bytes();
-    let mut ids = Vec::new();
-    for key in [&child_key, &tenant_key] {
-        let answer = upload(&state, &tenant, &token, &bytes, Some(&sign(&bytes, key))).await;
-        assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
-        ids.push(
-            answer.1["package_id"]
-                .as_str()
-                .expect("package id")
-                .to_string(),
-        );
-    }
-    assert_eq!(ids[0], ids[1], "the same bytes are one package");
-    let package_id = uuid::Uuid::parse_str(&ids[0]).expect("uuid");
-    let _ = state.tenant_runners.shutdown_all().await;
-    mark_built_described(&tenant, package_id).await;
-
-    let (reconciler, runtime) = replica(&state, &tenant, None);
-    let result = reconciler.reconcile().await.expect("reconcile");
-    assert_eq!(result.packages_loaded, vec![package_id], "{result:?}");
-
-    DbKeyManager::new(DAL::new(state.database.clone()))
-        .revoke_trust(tenant_org_id(&tenant), child_org)
-        .await
-        .expect("revoke the trust ACL");
-    let result = reconciler
-        .reconcile()
-        .await
-        .expect("reconcile after the revoke");
-    assert!(result.packages_unloaded.is_empty(), "{result:?}");
-    assert!(runtime.get_workflow(T1119_WORKFLOW).is_some());
-    assert_eq!(build_state(&tenant, package_id).await.0, "success");
-    assert!(signer_revoked_rows(&state, &tenant).await.is_empty());
-
-    clean_up(&state, &[&tenant]).await;
-}
-
 /// With signatures not required, a revoke changes no loaded package.
 #[tokio::test]
 #[serial]
@@ -1869,57 +1717,51 @@ async fn with_signatures_not_required_a_revoke_changes_nothing() {
 
 /// A package that goes into the tables of a tenant without the upload route
 /// fails at load when the tenant requires signatures. This is true with no
-/// row, with a row that has no `org_id`, and with a row whose signer no
-/// `org_id` trusts.
+/// signature, and with the signature of a key that the tenant does not trust.
 #[tokio::test]
 #[serial]
 async fn an_unsigned_package_put_into_a_tenant_is_refused_at_load() {
     let state = state_with(true, None).await;
     let cleanup = Cleanup::new();
     let tenant = make_state_tenant(&cleanup, &state, "t1062", "unsigned").await;
-    let org = tenant_org_id(&tenant);
     let bytes = package_bytes();
 
     // The package goes straight into the tenant's registry.
     let database = tenant_database(&tenant);
     let mut registry = DAL::new(database.clone())
-        .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database.clone()));
+        .workflow_registry(cloacina::dal::PackageBlobStore::new(database.clone()));
     let package_id = registry
         .register_workflow_package(bytes.clone())
         .await
         .expect("register");
     mark_built(&tenant, package_id).await;
 
-    // No row.
+    // No signature.
     let result = tenant_reconciler(&state, &tenant, None)
         .reconcile()
         .await
         .expect("reconcile");
     assert!(result.packages_loaded.is_empty(), "{result:?}");
-    let failure = load_check_failure(&result).expect("refused with no row");
+    let failure = load_check_failure(&result).expect("refused with no signature");
     assert!(failure.contains("missing_signature"), "{failure}");
 
-    // A row with no org, as the library's `store_signature` writes: it does
-    // not count.
+    // The signature of a key that only the writer trusts.
     let keypair = generate_signing_keypair();
-    let signer = DbPackageSigner::new(DAL::new(database.clone()));
-    let row = signer
-        .sign_package_data(&bytes, &keypair.private_key, &keypair.public_key)
-        .expect("sign");
-    signer.store_signature(&row).await.expect("store, no org");
-    let result = tenant_reconciler(&state, &tenant, None)
-        .reconcile()
+    let org = cloacina::UniversalUuid::new_v4();
+    DbKeyManager::new(DAL::new(database.clone()))
+        .trust_public_key(org, &keypair.public_key, None)
         .await
-        .expect("reconcile");
-    let failure = load_check_failure(&result).expect("refused with a row that has no org");
-    assert!(failure.contains("missing_signature"), "{failure}");
-
-    // A row written for the tenant's org by someone who can write the
-    // tenant's tables, signed by a key the tenant does not trust.
-    signer
-        .store_signature_for_org(org, &row)
+        .expect("trust");
+    let mut registry = registry.author_trust(AuthorTrust {
+        org_ids: vec![org],
+        database,
+        required: true,
+    });
+    let again = registry
+        .register_workflow_package(sign(&bytes, &keypair))
         .await
-        .expect("store for the org");
+        .expect("register");
+    assert_eq!(again, package_id);
     let result = tenant_reconciler(&state, &tenant, None)
         .reconcile()
         .await

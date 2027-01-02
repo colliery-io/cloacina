@@ -2323,7 +2323,7 @@
           "default": null,
           "env": null,
           "global": false,
-          "help": "Sign the archive with this key file and write the signature beside it, as <archive>.sig. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM (`openssl genpkey -algorithm ed25519`) that only its owner can read. The key stays on this machine",
+          "help": "Sign the package with this key file and write the signature into the archive, as package.sig. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM (`openssl genpkey -algorithm ed25519`) that only its owner can read. The key stays on this machine",
           "hidden": false,
           "id": "sign",
           "long": "sign",
@@ -2426,7 +2426,7 @@
           "default": null,
           "env": null,
           "global": false,
-          "help": "Sign the archive with this key file and send the signature with the upload. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM that only its owner can read. Only the signature goes to the server",
+          "help": "Sign the package with this key file and write the signature into the archive, as package.sig. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM that only its owner can read. The key stays on this machine",
           "hidden": false,
           "id": "sign",
           "long": "sign",
@@ -2603,7 +2603,7 @@
       "path": "cloacinactl package publish"
     },
     {
-      "about": "Upload a pre-packed .cloacina archive. The signature file beside it (<FILE>.sig, written by `package pack --sign`) is sent with it when it is there",
+      "about": "Upload a pre-packed .cloacina archive. `package pack --sign` writes the signature into the archive",
       "args": [
         {
           "default": null,
@@ -2622,25 +2622,6 @@
           "value_delimiter": null,
           "value_names": [
             "FILE"
-          ]
-        },
-        {
-          "default": null,
-          "env": null,
-          "global": false,
-          "help": "Send this signature file with the archive, in place of <FILE>.sig",
-          "hidden": false,
-          "id": "signature",
-          "long": "signature",
-          "multiple": false,
-          "positional": false,
-          "possible_values": [],
-          "required": false,
-          "short": null,
-          "takes_value": true,
-          "value_delimiter": null,
-          "value_names": [
-            "SIG_FILE"
           ]
         }
       ],

@@ -83,7 +83,7 @@ pub(super) fn workflow_document() -> PackageDescription {
 async fn build(tenant: &str, package_id: uuid::Uuid, document: Option<PackageDescription>) {
     let database = tenant_database(tenant);
     let registry = DAL::new(database.clone())
-        .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database));
+        .workflow_registry(cloacina::dal::PackageBlobStore::new(database));
     registry.claim_next_build().await.expect("claim the build");
     let built = match document {
         Some(document) => {
@@ -509,9 +509,8 @@ async fn a_trigger_fired_by_hand_names_the_workflow_that_did_not_start() {
 #[serial]
 async fn the_registry_trait_reads_a_stored_package_description() {
     let state = test_state().await;
-    let registry = DAL::new(state.database.clone()).workflow_registry(
-        cloacina::dal::UnifiedRegistryStorage::new(state.database.clone()),
-    );
+    let registry = DAL::new(state.database.clone())
+        .workflow_registry(cloacina::dal::PackageBlobStore::new(state.database.clone()));
     let stored = cloacina::registry::WorkflowRegistry::get_package_description(
         &registry,
         uuid::Uuid::new_v4(),

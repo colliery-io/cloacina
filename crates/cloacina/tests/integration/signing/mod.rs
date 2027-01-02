@@ -14,18 +14,10 @@
  *  limitations under the License.
  */
 
-//! Integration tests for package signing and verification.
-//!
-//! These tests verify the complete signing workflow including:
-//! - Sign and verify packages
-//! - Trust chain resolution via ACLs
-//! - Key rotation workflows
-//! - The builder keys of a tenant
-//! - Security failure cases (tampered packages, untrusted signers, revoked keys)
+//! Tests of the keys that sign packages: the trust between owners, and the
+//! builder keys of a tenant. The tests of the signature of a package are at the
+//! upload (`registry/workflow_registry/upload/tests.rs`) and in
+//! `cloacina-server` (`tests/package_signing.rs`).
 
 mod builder_keys;
-mod key_rotation;
-mod reconciler_did_check;
-mod security_failures;
-mod sign_and_verify;
 mod trust_chain;

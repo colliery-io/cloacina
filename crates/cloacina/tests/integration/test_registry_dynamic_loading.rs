@@ -24,7 +24,7 @@ use uuid::Uuid;
 use cloacina::Database;
 use cloacina::registry::loader::{PackageLoader, TaskRegistrar};
 use cloacina::registry::reconciler::{ReconcilerConfig, RegistryReconciler};
-use cloacina::registry::storage::FilesystemRegistryStorage;
+use cloacina::dal::FileBlobStore;
 use cloacina::registry::traits::WorkflowRegistry;
 use cloacina::registry::types::WorkflowMetadata;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
@@ -45,7 +45,7 @@ async fn test_reconciler_creation_with_loaders() {
 
     // Create temporary storage
     let temp_dir = TempDir::new().unwrap();
-    let storage = FilesystemRegistryStorage::new(temp_dir.path().to_path_buf()).unwrap();
+    let storage = FileBlobStore::new(temp_dir.path().to_path_buf()).unwrap();
 
     // Create workflow registry
     let workflow_registry = WorkflowRegistryImpl::new(storage, database).unwrap();
@@ -118,7 +118,7 @@ async fn test_reconciler_status() {
         .unwrap();
 
     let temp_dir = TempDir::new().unwrap();
-    let storage = FilesystemRegistryStorage::new(temp_dir.path().to_path_buf()).unwrap();
+    let storage = FileBlobStore::new(temp_dir.path().to_path_buf()).unwrap();
     let workflow_registry = WorkflowRegistryImpl::new(storage, database).unwrap();
     let workflow_registry_arc = Arc::new(workflow_registry);
 

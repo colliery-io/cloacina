@@ -94,7 +94,7 @@ fn surfaces(slot_type: &str, with_solo: bool) -> serde_json::Value {
 async fn publish(state: &AppState, tenant: &str, bytes: &[u8], declared: serde_json::Value) {
     let database = database_of(state, tenant);
     let mut registry = cloacina::dal::DAL::new(database.clone())
-        .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database));
+        .workflow_registry(cloacina::dal::PackageBlobStore::new(database));
     let package_id = registry
         .register_workflow_package(bytes.to_vec())
         .await

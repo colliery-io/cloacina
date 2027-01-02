@@ -21,7 +21,7 @@ Options:
           [default: /nonexistent-home/.cloacina]
 
       --sign <KEY_FILE>
-          Sign the archive with this key file and write the signature beside it, as <archive>.sig. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM (`openssl genpkey -algorithm ed25519`) that only its owner can read. The key stays on this machine
+          Sign the package with this key file and write the signature into the archive, as package.sig. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM (`openssl genpkey -algorithm ed25519`) that only its owner can read. The key stays on this machine
 
       --no-source
           Do not record the source of the package. By default, a package packed in a git checkout gets `[metadata] source`: the remote URL with no credentials, the commit, the package folder in the repository, and whether the working tree has changes that are not committed
@@ -78,7 +78,7 @@ Options:
       --home <HOME>
           Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
       --sign <KEY_FILE>
-          Sign the archive with this key file and write the signature beside it, as <archive>.sig. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM (`openssl genpkey -algorithm ed25519`) that only its owner can read. The key stays on this machine
+          Sign the package with this key file and write the signature into the archive, as package.sig. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM (`openssl genpkey -algorithm ed25519`) that only its owner can read. The key stays on this machine
       --no-source
           Do not record the source of the package. By default, a package packed in a git checkout gets `[metadata] source`: the remote URL with no credentials, the commit, the package folder in the repository, and whether the working tree has changes that are not committed
       --profile <PROFILE>

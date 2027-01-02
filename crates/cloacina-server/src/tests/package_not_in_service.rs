@@ -21,7 +21,7 @@
 //!
 //! The test makes its own tenant (a schema) and removes it.
 
-use cloacina::dal::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 
 use super::support::{make_state_tenant, sql};
@@ -120,8 +120,7 @@ async fn the_list_keeps_its_order_when_a_row_changes() {
         .resolve(&tenant, &state.database)
         .await
         .unwrap();
-    let mut registry =
-        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db).unwrap();
+    let mut registry = WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db).unwrap();
     for archive in ["python-workflow.cloacina", "rust-workflow.cloacina"] {
         let id = registry
             .register_workflow_package(std::fs::read(fixture_path(archive)).unwrap())
@@ -174,8 +173,7 @@ async fn a_version_whose_load_failed_shows_its_state_and_reason() {
         .resolve(&tenant, &state.database)
         .await
         .unwrap();
-    let mut registry =
-        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db).unwrap();
+    let mut registry = WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db).unwrap();
     // No runner of the tenant runs, so only this test writes the load state.
     let id = registry
         .register_workflow_package(std::fs::read(fixture_path("python-workflow.cloacina")).unwrap())

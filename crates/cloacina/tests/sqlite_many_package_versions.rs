@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use cloacina::Context;
-use cloacina::dal::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::executor::{WorkflowExecutor, WorkflowStatus};
 use cloacina::registry::PackageLoader;
 use cloacina::registry::package_description::PackageDescription;
@@ -238,8 +238,7 @@ async fn wait_until(what: &str, mut done: impl AsyncFnMut() -> bool) {
 async fn load(runner: &DefaultRunner, built: &Built, version: &str) {
     let db = runner.database();
     let mut registry =
-        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone())
-            .expect("registry");
+        WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone()).expect("registry");
     let id = registry
         .register_workflow_package(archive(version))
         .await

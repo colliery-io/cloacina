@@ -22,11 +22,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use cloacina::dal::DAL;
 use cloacina::dal::unified::package_catalog::{PackageBlobStore, PackageIndex};
-use cloacina::dal::{DAL, UnifiedRegistryStorage};
 use cloacina::database::Database;
 use cloacina::interact_on_backend;
-use cloacina::registry::traits::RegistryStorage;
 use diesel::connection::SimpleConnection;
 use diesel::migration::{Migration, MigrationSource};
 use diesel::prelude::*;
@@ -349,12 +348,12 @@ async fn migration_120_and_a_prune_keep_the_stored_packages() {
         assert_eq!(pruned, [unused]);
         assert!(blobs.contains(&named).await.expect("contains"));
 
-        let archives = UnifiedRegistryStorage::new(storage.clients[0].clone());
-        for digit in [1, 2] {
-            let id = uuid::Uuid::from_u128(digit).to_string();
-            let old = archives.retrieve_binary(&id).await.expect("read");
-            assert_eq!(old.as_deref(), Some(b"abc".as_slice()));
-        }
+        // The archives of the earlier release stay.
+        let old = format!(
+            "SELECT 'old' AS text FROM workflow_registry WHERE digest IS NULL AND data = {}",
+            storage.bytes("616263")
+        );
+        assert_eq!(storage.texts(&old).await.len(), 2);
     }
 }
 

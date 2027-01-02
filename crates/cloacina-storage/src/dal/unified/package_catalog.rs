@@ -49,6 +49,10 @@ use crate::database::universal_types::{
 };
 use crate::database::{BackendType, Database, WriteTransaction};
 
+/// The namespace of each package of cloacina. A tenant has its own tables, so
+/// the namespace separates nothing.
+pub const NAMESPACE: &str = "cloacina";
+
 /// Why a step of the catalog failed.
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogFailure {
@@ -200,6 +204,39 @@ pub trait CatalogRows {
     ///
     /// Returns the errors of [`CatalogIndex::remove`].
     fn remove_version(&mut self, id: &PackageId) -> Result<(), CatalogFailure>;
+
+    /// Gives a version a different archive of the same files. The author signs
+    /// the files, and the signature is in the archive. So a new signature gives
+    /// a new archive.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the version does not exist, when nobody can read its
+    /// entry, or when the database fails.
+    fn set_archive(&mut self, id: &PackageId, archive: BlobRef) -> Result<(), CatalogFailure>;
+
+    /// The row of `workflow_registry` with the bytes of `digest`, if the
+    /// database has them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database fails.
+    fn archive_row(&mut self, digest: &Digest) -> QueryResult<Option<UniversalUuid>>;
+
+    /// Deletes what the catalog knows of a package version in the
+    /// [`NAMESPACE`] of cloacina, so that its number is free again. It also
+    /// deletes the rows of `archives` that the catalog did not store. The
+    /// bytes of a stored digest stay for [`BlobStore::delete_older`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database fails.
+    fn delete_version(
+        &mut self,
+        name: &str,
+        version: &str,
+        archives: &[UniversalUuid],
+    ) -> QueryResult<()>;
 }
 
 /// The rows of a package, without the removed versions.
@@ -376,6 +413,53 @@ macro_rules! impl_catalog_rows {
                         .filter(catalog_versions::version.eq(id.version.as_str())),
                 )
                 .set(catalog_versions::removed.eq(UniversalBool(true)))
+                .execute(self)?;
+                Ok(())
+            }
+
+            fn set_archive(
+                &mut self,
+                id: &PackageId,
+                archive: BlobRef,
+            ) -> Result<(), CatalogFailure> {
+                self.lock_package(&id.namespace, &id.name)?;
+                let mut entry = self.require_version(id)?.entry()?;
+                entry.archive = archive;
+                diesel::update(
+                    versions_of!(id.namespace, id.name)
+                        .filter(catalog_versions::version.eq(id.version.as_str())),
+                )
+                .set(catalog_versions::entry.eq(to_text(&entry)?))
+                .execute(self)?;
+                Ok(())
+            }
+
+            fn archive_row(&mut self, digest: &Digest) -> QueryResult<Option<UniversalUuid>> {
+                workflow_registry::table
+                    .filter(workflow_registry::digest.eq(digest.to_string()))
+                    .select(workflow_registry::id)
+                    .first(self)
+                    .optional()
+            }
+
+            fn delete_version(
+                &mut self,
+                name: &str,
+                version: &str,
+                archives: &[UniversalUuid],
+            ) -> QueryResult<()> {
+                diesel::delete(
+                    catalog_versions::table
+                        .filter(catalog_versions::namespace.eq(NAMESPACE))
+                        .filter(catalog_versions::name.eq(name))
+                        .filter(catalog_versions::version.eq(version)),
+                )
+                .execute(self)?;
+                diesel::delete(
+                    workflow_registry::table
+                        .filter(workflow_registry::id.eq_any(archives))
+                        .filter(workflow_registry::digest.is_null()),
+                )
                 .execute(self)?;
                 Ok(())
             }

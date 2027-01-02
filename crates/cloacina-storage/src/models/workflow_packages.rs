@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 pub enum StorageType {
     /// Binary stored in workflow_registry database table
     Database,
-    /// Binary stored on filesystem at {storage_dir}/{registry_id}.so
+    /// Binary stored in a folder, by digest
     Filesystem,
 }
 

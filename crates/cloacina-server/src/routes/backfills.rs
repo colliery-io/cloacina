@@ -41,7 +41,7 @@ use cloacina_api_types::{
 };
 
 use cloacina::CronEvaluator;
-use cloacina::dal::{DAL, UnifiedRegistryStorage};
+use cloacina::dal::{DAL, PackageBlobStore};
 use cloacina::database::universal_types::UniversalUuid;
 use cloacina::models::backfill::{BackfillCounts, BackfillSpec, BackfillStatus, NewBackfill};
 use cloacina::models::schedule::Schedule;
@@ -275,7 +275,7 @@ async fn check_params(
         }
     };
 
-    let storage = UnifiedRegistryStorage::new(tenant_db.clone());
+    let storage = PackageBlobStore::new(tenant_db.clone());
     if let Ok(registry) = WorkflowRegistryImpl::new(storage, tenant_db.clone()) {
         match registry.get_workflow_declared_params(workflow).await {
             Ok(slots) if !slots.is_empty() => {

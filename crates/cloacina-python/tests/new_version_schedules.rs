@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use cloacina::dal::PackageBlobStore;
 use cloacina::models::schedule::{NewScheduleExecution, Schedule};
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina::registry::{
@@ -40,7 +40,7 @@ use cloacina::registry::{
 };
 use cloacina::runner::DalReactorSubscriptionRegistrar;
 
-type Registry = WorkflowRegistryImpl<UnifiedRegistryStorage>;
+type Registry = WorkflowRegistryImpl<PackageBlobStore>;
 
 const WORKFLOW: &str = "t1631_py";
 
@@ -173,8 +173,7 @@ fn reconciler(
     schedules: Arc<dyn CronWorkflowRegistrar>,
 ) -> (RegistryReconciler, tokio::sync::watch::Sender<bool>) {
     let registry: Arc<Registry> = Arc::new(
-        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone())
-            .expect("registry"),
+        WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone()).expect("registry"),
     );
     let config = ReconcilerConfig {
         default_tenant_id: "public".to_string(),
@@ -219,11 +218,8 @@ impl Server {
     }
 
     fn registry(&self) -> Registry {
-        WorkflowRegistryImpl::new(
-            UnifiedRegistryStorage::new(self.db.clone()),
-            self.db.clone(),
-        )
-        .expect("registry")
+        WorkflowRegistryImpl::new(PackageBlobStore::new(self.db.clone()), self.db.clone())
+            .expect("registry")
     }
 
     /// Starts the server again on its database: it knows nothing of the
@@ -244,11 +240,9 @@ impl Server {
     /// Stores a version as built, as after an upload and its build. Returns
     /// the id of its row.
     async fn publish(&self, archive: Vec<u8>) -> uuid::Uuid {
-        let mut writer: Registry = WorkflowRegistryImpl::new(
-            UnifiedRegistryStorage::new(self.db.clone()),
-            self.db.clone(),
-        )
-        .expect("registry");
+        let mut writer: Registry =
+            WorkflowRegistryImpl::new(PackageBlobStore::new(self.db.clone()), self.db.clone())
+                .expect("registry");
         let id = writer
             .register_workflow_package(archive)
             .await
@@ -335,11 +329,9 @@ impl Server {
     /// Each stored version of the package `t1631-py`, oldest first: its
     /// version, its state and the reason on its row.
     async fn versions(&self) -> Vec<(String, &'static str, Option<String>)> {
-        let registry: Registry = WorkflowRegistryImpl::new(
-            UnifiedRegistryStorage::new(self.db.clone()),
-            self.db.clone(),
-        )
-        .expect("registry");
+        let registry: Registry =
+            WorkflowRegistryImpl::new(PackageBlobStore::new(self.db.clone()), self.db.clone())
+                .expect("registry");
         let mut versions = registry
             .list_package_versions("t1631-py")
             .await

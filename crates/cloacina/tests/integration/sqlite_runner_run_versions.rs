@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use cloacina::dal::{DAL, UnifiedRegistryStorage};
+use cloacina::dal::{DAL, PackageBlobStore};
 use cloacina::executor::{WorkflowExecution, WorkflowExecutor, WorkflowStatus};
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
@@ -100,8 +100,7 @@ fn archive(version: &str) -> Vec<u8> {
 /// Stores a version as built, as after an upload and its build.
 async fn publish(db: &Database, version: &str) {
     let mut registry =
-        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone())
-            .expect("registry");
+        WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone()).expect("registry");
     let id = registry
         .register_workflow_package(archive(version))
         .await

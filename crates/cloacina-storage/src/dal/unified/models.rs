@@ -24,11 +24,11 @@ use crate::database::schema::unified::audit_events;
 use crate::database::schema::unified::reactor_owner_addresses;
 use crate::database::schema::unified::{
     accumulator_boundaries, accumulator_checkpoints, contexts, delivery_outbox, execution_events,
-    key_trust_acls, package_artifacts, package_providers, package_signatures, reactor_state,
-    recovery_events, schedule_executions, schedules, secrets, signing_keys,
-    state_accumulator_buffers, task_attempt_errors, task_attempt_outputs, task_execution_metadata,
-    task_executions, tenant_data_keys, trusted_keys, workflow_execution_package_pins,
-    workflow_executions, workflow_packages, workflow_registry,
+    key_trust_acls, package_artifacts, package_providers, reactor_state, recovery_events,
+    schedule_executions, schedules, secrets, signing_keys, state_accumulator_buffers,
+    task_attempt_errors, task_attempt_outputs, task_execution_metadata, task_executions,
+    tenant_data_keys, trusted_keys, workflow_execution_package_pins, workflow_executions,
+    workflow_packages, workflow_registry,
 };
 #[cfg(feature = "server-internal")]
 use crate::database::schema::unified::{
@@ -782,7 +782,7 @@ pub struct UnifiedWorkflowPackage {
     pub load_error: Option<String>,
 }
 
-#[derive(Debug, Insertable)]
+#[derive(Debug, Clone, Insertable)]
 #[diesel(table_name = workflow_packages)]
 pub struct NewUnifiedWorkflowPackage {
     pub id: UniversalUuid,
@@ -998,30 +998,6 @@ pub struct NewUnifiedKeyTrustAcl {
     pub parent_org_id: UniversalUuid,
     pub child_org_id: UniversalUuid,
     pub granted_at: UniversalTimestamp,
-}
-
-// =====================================================================// Package Signature Models
-// =====================================================================
-#[derive(Debug, Clone, Queryable, Selectable)]
-#[diesel(table_name = package_signatures)]
-pub struct UnifiedPackageSignature {
-    pub id: UniversalUuid,
-    pub package_hash: String,
-    pub key_fingerprint: String,
-    pub signature: UniversalBinary,
-    pub signed_at: UniversalTimestamp,
-    pub org_id: Option<UniversalUuid>,
-}
-
-#[derive(Debug, Insertable)]
-#[diesel(table_name = package_signatures)]
-pub struct NewUnifiedPackageSignature {
-    pub id: UniversalUuid,
-    pub package_hash: String,
-    pub key_fingerprint: String,
-    pub signature: UniversalBinary,
-    pub signed_at: UniversalTimestamp,
-    pub org_id: Option<UniversalUuid>,
 }
 
 // =====================================================================// Conversion to Domain Models
