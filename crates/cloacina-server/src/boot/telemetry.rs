@@ -213,6 +213,11 @@ mod tests {
                 crate::fleet_poll_dispatcher::read_poll_floor(
                     &database,
                     &tenants,
+                    &crate::agent_registry::AgentRegistry::new(
+                        database.clone(),
+                        std::time::Duration::from_secs(60),
+                    ),
+                    None,
                     &crate::autoscaler::limit::StepLimit::default(),
                 )
                 .await

@@ -1262,11 +1262,12 @@ impl ComputationGraphScheduler {
             String,
             watch::Receiver<crate::accumulator::AccumulatorHealth>,
         )> = Vec::new();
+        let barriers = crate::reactor::runtime::PersistBarriers::default();
         for acc_decl in &accumulators {
             let (health_tx, health_rx) = health_channel();
             acc_health_rxs.push((acc_decl.name.clone(), health_rx.clone()));
 
-            let freshness = crate::accumulator::FreshnessHandle::new();
+            let freshness = crate::accumulator::FreshnessHandle::of_reactor(barriers.clone());
             let spawn_config = AccumulatorSpawnConfig {
                 dal: state_dal.clone(),
                 health_tx: Some(health_tx),
@@ -1347,7 +1348,8 @@ impl ComputationGraphScheduler {
         .with_accumulator_health(acc_health_rxs)
         .with_tenant_id(tenant_id.clone())
         .with_firing_tenant(self.firing_tenant_for(&tenant_id))
-        .with_queue_limit(self.limits.queue_max_bytes);
+        .with_queue_limit(self.limits.queue_max_bytes)
+        .with_barriers(barriers);
 
         // CLOACINA-T-0830: a resolved reactor-constructor decider replaces the
         // built-in WhenAny/WhenAll criteria — the WASM guest's `evaluate` decides
@@ -1875,7 +1877,8 @@ impl ComputationGraphScheduler {
     /// # Errors
     /// Returns an error text when a reactor takes no boundaries, or its channel has no room
     /// within `wait`.
-    /// Returns an error text when a reactor does not store its state within `wait`.
+    /// Returns an error text when a reactor does not store its state within `wait`, or its write
+    /// fails.
     pub async fn persist_barrier(&self, wait: std::time::Duration) -> Result<(), String> {
         let mut waits = Vec::new();
         {
@@ -2237,26 +2240,37 @@ impl ComputationGraphScheduler {
     /// # Errors
     /// Returns an error text when the unbind of the graph or the unload of its reactor fails.
     pub async fn unload_graph(&self, name: &str, scope: TenantScope<'_>) -> Result<(), String> {
-        let reactor_key = self.unbind_graph_from_reactor(name, scope).await?;
-
-        // If subscribers are now empty, tear down the reactor for back-compat
-        // with bundled-form callers.
-        let now_empty = {
-            let reactors = self.reactors.read().await;
-            match reactors.get(&reactor_key) {
-                Some(running) => running.subscribers.read().await.is_empty(),
-                None => false,
-            }
+        let (graph_key, reactor_key) = {
+            let g2r = self.graph_to_reactor.read().await;
+            let graph_key = resolve_tenant_key(&*g2r, scope, name)
+                .map_err(|_| format!("graph '{}' not loaded", name))?;
+            let reactor_key = g2r
+                .get(&graph_key)
+                .cloned()
+                .ok_or_else(|| format!("graph '{}' not loaded", name))?;
+            (graph_key, reactor_key)
         };
-        if now_empty {
-            // Address the reactor in ITS own scope — a tenant graph bound to
-            // an untenanted upstream must still resolve back to that exact
-            // entry, not to a same-named one in the caller's tenant.
-            self.unload_reactor(
-                &reactor_key.name,
-                TenantScope::of(reactor_key.tenant_id.as_deref()),
-            )
-            .await?;
+
+        // The last graph goes away with its reactor. It stays bound until the
+        // reactor ends: a reactor with no graph takes the events of its queue
+        // and runs nothing on them (CLOACINA-T-1794).
+        let last = {
+            let mut reactors = self.reactors.write().await;
+            let only_this = match reactors.get(&reactor_key) {
+                Some(running) => {
+                    let subs = running.subscribers.read().await;
+                    subs.len() == 1 && subs.contains_key(name)
+                }
+                None => false,
+            };
+            only_this.then(|| reactors.remove(&reactor_key)).flatten()
+        };
+        if let Some(running) = last {
+            self.graph_to_reactor.write().await.remove(&graph_key);
+            self.graph_topologies.write().await.remove(&graph_key);
+            self.teardown_running(running, &reactor_key.name).await;
+        } else {
+            self.unbind_graph_from_reactor(name, scope).await?;
         }
         info!(graph = %name, reactor = %reactor_key, "computation graph unloaded");
         Ok(())
@@ -2642,10 +2656,11 @@ impl ComputationGraphScheduler {
             String,
             watch::Receiver<crate::accumulator::AccumulatorHealth>,
         )> = Vec::new();
+        let barriers = crate::reactor::runtime::PersistBarriers::default();
         for acc_decl in &running.declaration.accumulators {
             let (health_tx, health_rx) = health_channel();
             restart_acc_health_rxs.push((acc_decl.name.clone(), health_rx.clone()));
-            let freshness = crate::accumulator::FreshnessHandle::new();
+            let freshness = crate::accumulator::FreshnessHandle::of_reactor(barriers.clone());
             let spawn_config = AccumulatorSpawnConfig {
                 dal: state_dal.clone(),
                 health_tx: Some(health_tx),
@@ -2716,7 +2731,8 @@ impl ComputationGraphScheduler {
         .with_accumulator_health(restart_acc_health_rxs)
         .with_tenant_id(running.declaration.tenant_id.clone())
         .with_firing_tenant(self.firing_tenant_for(&running.declaration.tenant_id))
-        .with_queue_limit(self.limits.queue_max_bytes);
+        .with_queue_limit(self.limits.queue_max_bytes)
+        .with_barriers(barriers);
         // CLOACINA-T-0830: re-install the reactor-constructor decider on
         // restart. The decider was resolved once at load and is shared
         // (`Arc<dyn ReactorFireDecider>`, `Send + Sync`), so the restart
@@ -2864,7 +2880,9 @@ impl ComputationGraphScheduler {
         // and reading the live fields keeps the respawn wired to whatever
         // channels the graph has now.
         let (health_tx, health_rx) = health_channel();
-        let freshness = crate::accumulator::FreshnessHandle::new();
+        let freshness = crate::accumulator::FreshnessHandle::of_reactor(
+            running.reactor_shared.barriers.clone(),
+        );
         let spawn_config = AccumulatorSpawnConfig {
             dal: state_dal,
             health_tx: Some(health_tx),
@@ -3081,20 +3099,16 @@ impl ComputationGraphScheduler {
     /// not restart a graph during its unload.
     pub async fn shutdown_all(&self) {
         self.stop_supervision();
-        let graph_keys: Vec<TenantKey> = {
-            let g2r = self.graph_to_reactor.read().await;
-            g2r.keys().cloned().collect()
-        };
-
-        for key in graph_keys {
-            // Address each graph in its OWN tenant scope so shutdown reaches
-            // every tenant's graphs, not just the untenanted ones.
-            if let Err(e) = self
-                .unload_graph(&key.name, TenantScope::of(key.tenant_id.as_deref()))
-                .await
-            {
-                warn!(graph = %key, error = %e, "failed to unload graph during shutdown");
-            }
+        // Each graph stays bound until its reactor ends, so no event of a
+        // queue runs on a part of the graphs (CLOACINA-T-1794).
+        let reactors = std::mem::take(&mut *self.reactors.write().await);
+        self.graph_to_reactor.write().await.clear();
+        self.graph_topologies.write().await.clear();
+        for running in reactors.values() {
+            let _ = running.shutdown_tx.send(true);
+        }
+        for (key, running) in reactors {
+            self.teardown_running(running, &key.name).await;
         }
     }
 }

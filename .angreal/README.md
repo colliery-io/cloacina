@@ -17,7 +17,7 @@ for the full command surface.
 │   └── bdd/           # `angreal test bdd …`: the behaviour suite on Kubernetes
 │       └── suite/     # its checker: it runs on its own in the standing deployment
 ├── demos/             # `angreal demos …`: tutorials, features, matrix
-├── lint/              # `angreal lint …`: fmt, clippy, credential-logging, all
+├── lint/              # `angreal lint …`: fmt, clippy, credential-logging, workflows, all
 ├── ci/                # `angreal ci …`: fast, full
 ├── check/             # `angreal check …`: static cargo checks
 ├── docs/              # `angreal docs …`: the site, the generated pages, the text checks

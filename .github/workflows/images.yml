@@ -240,9 +240,11 @@ jobs:
           major_minor="${version%.*}"     # X.Y
           owner_lc=$(echo "${REPO_OWNER}" | tr '[:upper:]' '[:lower:]')
           image="ghcr.io/${owner_lc}/${IMAGE_NAME}"
-          echo "image=${image}" >> "$GITHUB_OUTPUT"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "major_minor=${major_minor}" >> "$GITHUB_OUTPUT"
+          {
+            echo "image=${image}"
+            echo "version=${version}"
+            echo "major_minor=${major_minor}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Download digests
         uses: actions/download-artifact@v4
@@ -269,11 +271,14 @@ jobs:
           MAJOR_MINOR: ${{ steps.tags.outputs.major_minor }}
         run: |
           set -euo pipefail
+          # One file for each digest: its name is the digest.
+          digests=()
+          for digest in *; do digests+=("${IMAGE}@sha256:${digest}"); done
           docker buildx imagetools create \
             -t "${IMAGE}:${VERSION}" \
             -t "${IMAGE}:${MAJOR_MINOR}" \
             -t "${IMAGE}:latest" \
-            $(printf -- "${IMAGE}@sha256:%s " *)
+            "${digests[@]}"
           docker buildx imagetools inspect "${IMAGE}:${VERSION}"
 
       - name: Smoke test (--version against linux/amd64)

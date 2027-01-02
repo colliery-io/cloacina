@@ -193,6 +193,8 @@ async fn a_pause_during_the_start_of_a_fired_run_holds_it() {
     assert!(error.contains("until the resume"), "{error}");
     let runs = runner.list_executions().await.unwrap();
     assert_eq!(runs.len(), 0, "a run started in the pause");
+    let contexts = dal.context().list::<Value>(10, 0).await.unwrap();
+    assert_eq!(contexts.len(), 0, "the held run left a context");
 
     let by_hand = runner.execute_async(WORKFLOW, Context::new()).await;
     by_hand.unwrap();

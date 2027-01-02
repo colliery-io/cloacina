@@ -131,7 +131,22 @@ fn aggregate_audit(events: Vec<AuditEvent>) -> Option<AuditBatch> {
 
 The macro generates the unit struct `AggregateAuditAccumulator`. Its function `config()` returns a `BatchAccumulatorConfig` with the values of the macro arguments. Run it with `batch_accumulator_runtime`. Create the flush channel with `flush_signal()` and give the receiver to the runtime. A send on the channel flushes the buffer at once.
 
-At shutdown, the runtime flushes the events that stay in the buffer.
+### A restart with events in the buffer
+
+With a handle in `checkpoint`, the runtime saves each event of the buffer. A packaged graph on a server always has one. What you can rely on:
+
+| The process ends | `sequential` | `latest` |
+|---|---|---|
+| By a stop or an unload | Each event runs one time. The events in the buffer stay in the store, and the next start takes them. | The same. A newer batch replaces a batch that waits for its run. |
+| By a kill | Each event runs at least one time. | Each event of the newest batch runs at least one time. A newer batch replaces a batch whose run did not end. |
+
+- After a kill, a batch can run again. This occurs when the kill comes before the reactor saves the end of the run. Make the graph safe to run two times on the same event.
+- The events that run again can be in a different batch. Do not use the content of a batch as its identity.
+- A batch whose run failed does not run again.
+- When the reactor does not save its state in 2 seconds at a stop, a batch can run again after the stop too.
+- On an agent, a restart goes on from the last stored checkpoint. A `latest` reactor then fires one time with the values that it restored.
+
+With no handle in `checkpoint`, the runtime flushes the buffer at shutdown, and a kill loses the events in it.
 
 ## State
 

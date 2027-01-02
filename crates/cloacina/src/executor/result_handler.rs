@@ -566,16 +566,15 @@ impl TaskResultHandler {
         }
     }
 
-    /// Completes a task: it saves the context, and then links the context and
-    /// marks the task completed in one transaction.
+    /// Completes a task: it saves the context, links it and marks the task
+    /// completed in one transaction.
     ///
-    /// **Order (COR-10):** the context comes first. If its save fails, the task
-    /// is still marked Running with our claim, and a later attempt drives it
-    /// through this path again. So each Completed task has its context.
+    /// If the transaction fails, the task is still marked Running with our
+    /// claim, and a later attempt drives it through this path again. So each
+    /// Completed task has its context (COR-10).
     ///
-    /// CLOACINA-T-1723: a runner that lost the claim links nothing, so it does
-    /// not replace the context of the runner that has the claim. It leaves a
-    /// context row with no link.
+    /// CLOACINA-T-1723: a runner that lost the claim writes nothing, so it does
+    /// not replace the context of the runner that has the claim.
     async fn complete_task(
         &self,
         claimed_task: &ClaimedTask,
@@ -585,7 +584,8 @@ impl TaskResultHandler {
     ) -> Result<(), ExecutorError> {
         use crate::models::task_execution_metadata::NewTaskExecutionMetadata;
 
-        let context_id = self.dal.context().create(context).await?;
+        let new_context = self.dal.context().new_row(context)?;
+        let context_id = new_context.as_ref().map(|row| row.id);
         let output = NewTaskExecutionMetadata {
             task_execution_id: claimed_task.task_execution_id,
             workflow_execution_id: claimed_task.workflow_execution_id,
@@ -598,6 +598,7 @@ impl TaskResultHandler {
             .task_execution()
             .complete_with_output(
                 output,
+                new_context,
                 changes.map(|changes| changes.of_context(context_id)),
                 self.runner_id,
             )
@@ -607,7 +608,7 @@ impl TaskResultHandler {
             warn!(
                 task_id = %claimed_task.task_execution_id,
                 task_name = %claimed_task.task_name,
-                "The task has ended, or another runner now owns it. Its result is not saved: the context row has no link (harmless)"
+                "The task has ended, or another runner now owns it. Its result is not saved"
             );
             return Ok(());
         }

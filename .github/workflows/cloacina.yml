@@ -159,8 +159,8 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: |
           brew install libpq
-          echo "PKG_CONFIG_PATH=$(brew --prefix libpq)/lib/pkgconfig" >> $GITHUB_ENV
-          echo "LIBRARY_PATH=$(brew --prefix libpq)/lib" >> $GITHUB_ENV
+          echo "PKG_CONFIG_PATH=$(brew --prefix libpq)/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$(brew --prefix libpq)/lib" >> "$GITHUB_ENV"
 
       - name: Install PostgreSQL dev libraries (Ubuntu)
         if: matrix.os == 'ubuntu-latest'
@@ -268,9 +268,9 @@ jobs:
           # across workflow steps.
           ulimit -c unlimited
           if [ "${{ matrix.layer }}" = "rust" ]; then
-            setarch $(uname -m) -R angreal test integration --backend ${{ matrix.backend }} --skip-python
+            setarch "$(uname -m)" -R angreal test integration --backend ${{ matrix.backend }} --skip-python
           else
-            setarch $(uname -m) -R angreal test integration --backend ${{ matrix.backend }} --skip-rust
+            setarch "$(uname -m)" -R angreal test integration --backend ${{ matrix.backend }} --skip-rust
           fi
 
       # CLOACI-T-0804: full-server auth integration suite (postgres-only — the
@@ -293,7 +293,7 @@ jobs:
         if: matrix.layer == 'rust' && matrix.backend == 'postgres'
         run: |
           docker compose -f .angreal/docker-compose.yaml up -d dex
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             curl -fsS http://localhost:5556/dex/.well-known/openid-configuration >/dev/null 2>&1 && break
             sleep 2
           done
@@ -324,13 +324,13 @@ jobs:
             local cand="$1"
             [ -n "$cand" ] && [ -f "$cand" ] || return 1
             cand=$(readlink -f "$cand")
-            if file "$cand" | grep -q ELF; then echo "$cand"; return 0; fi
+            if [[ "$(file "$cand")" == *ELF* ]]; then echo "$cand"; return 0; fi
             # Script: try its shebang interpreter.
             local interp
             interp=$(head -1 "$cand" | grep -oP '^#!\K\S+' || true)
             if [ -n "$interp" ] && [ -f "$interp" ]; then
               interp=$(readlink -f "$interp")
-              file "$interp" | grep -q ELF && echo "$interp" && return 0
+              [[ "$(file "$interp")" == *ELF* ]] && echo "$interp" && return 0
             fi
             return 1
           }
@@ -367,9 +367,9 @@ jobs:
           # Function to format size in human-readable format
           format_size() {
             local size=$1
-            if [ $size -ge 1048576 ]; then
+            if [ "$size" -ge 1048576 ]; then
               echo "$(echo "scale=2; $size / 1048576" | bc) MB"
-            elif [ $size -ge 1024 ]; then
+            elif [ "$size" -ge 1024 ]; then
               echo "$(echo "scale=2; $size / 1024" | bc) KB"
             else
               echo "$size bytes"
@@ -384,7 +384,7 @@ jobs:
             lib="examples/features/workflows/packaged-workflows/target/release/libpackaged_workflow_example.$ext"
             if [ -f "$lib" ]; then
               size=$(stat -f%z "$lib" 2>/dev/null || stat -c%s "$lib" 2>/dev/null)
-              echo "| packaged-workflow-example | $size | $(format_size $size) |"
+              echo "| packaged-workflow-example | $size | $(format_size "$size") |"
               break
             fi
           done
@@ -394,14 +394,14 @@ jobs:
             lib="examples/features/workflows/simple-packaged/target/release/libsimple_packaged_demo.$ext"
             if [ -f "$lib" ]; then
               size=$(stat -f%z "$lib" 2>/dev/null || stat -c%s "$lib" 2>/dev/null)
-              echo "| simple-packaged-demo | $size | $(format_size $size) |"
+              echo "| simple-packaged-demo | $size | $(format_size "$size") |"
               break
             fi
           done
 
           echo ""
           echo "=== Detailed file info ==="
-          find examples/features/workflows/*/target/release examples/features/computation-graphs/*/target/release -name "*.dylib" -o -name "*.so" 2>/dev/null | while read f; do
+          find examples/features/workflows/*/target/release examples/features/computation-graphs/*/target/release -name "*.dylib" -o -name "*.so" 2>/dev/null | while read -r f; do
             if [ -f "$f" ]; then
               ls -lh "$f"
             fi

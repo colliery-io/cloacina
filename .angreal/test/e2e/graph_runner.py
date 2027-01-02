@@ -85,6 +85,11 @@ def _reactor(stack: FleetStack, reactor: str = REACTOR) -> dict | None:
     return stack.reactors().get(reactor)
 
 
+def _reactor_state(stack: FleetStack, reactor: str) -> str | None:
+    """The state in the health of the reactor. `None`: the reactor is not listed."""
+    return ((_reactor(stack, reactor) or {}).get("health") or {}).get("state")
+
+
 def _wait_fires_above(stack: FleetStack, before: int, what: str, timeout_s: float = 30.0) -> int:
     """Wait for the reactor's count of fires in the API to pass `before`; give the count."""
     deadline = time.time() + timeout_s
@@ -299,7 +304,8 @@ def reactor_without_an_agent(lane: GraphLane) -> None:
     assert _inject(stack, "maker_orderbook", ORDERBOOK) == 0
     assert _events(stack) == {"pending": 1}, _events(stack)
     listed = _reactor(stack)
-    assert listed and listed["health"] == {"state": "unassigned"}, listed
+    assert listed and listed["health"]["state"] == "unassigned", listed
+    assert listed["health"]["wait_reason"]["code"] == "no_agent", listed
     assert listed["owner_agent_id"] is None and listed["epoch"] == 0, listed
     assert sorted(listed["accumulators"]) == ["maker_orderbook", "maker_pricing"], listed
     assert listed["bound_graphs"] == ["market_maker"], listed
@@ -338,7 +344,7 @@ def reactor_api_and_manual_fire(lane: GraphLane) -> None:
         lambda: (_reactor(stack) or {}).get("fires", 0) >= 1 and _reactor(stack),
         timeout_s=30.0,
     )
-    assert listed["health"] != {"state": "unassigned"} and not listed["paused"], listed
+    assert listed["health"]["state"] != "unassigned" and not listed["paused"], listed
     # CLOACINA-T-1321: the list names the owner agent and the epoch.
     assert listed["owner_agent_id"] == lane.agent_a and listed["epoch"] == 1, listed
     assert listed["reported_at"] and listed["health"].get("state") != "stale", listed
@@ -400,8 +406,8 @@ def python_reactor(lane: GraphLane) -> None:
     )
     wait_for(
         "the Python reactor's worker to report",
-        lambda: (_reactor(stack, PY_REACTOR) or {}).get("health") not in (
-            None, {"state": "unassigned"}, {"state": "starting"}
+        lambda: _reactor_state(stack, PY_REACTOR) not in (
+            None, "unassigned", "starting"
         ),
         timeout_s=120.0,
     )
@@ -440,8 +446,8 @@ def reactors_with_no_graph(lane: GraphLane) -> None:
     ):
         wait_for(
             f"the worker of {reactor} to report",
-            lambda reactor=reactor: (_reactor(stack, reactor) or {}).get("health") not in (
-                None, {"state": "unassigned"}, {"state": "starting"}
+            lambda reactor=reactor: _reactor_state(stack, reactor) not in (
+                None, "unassigned", "starting"
             ),
             timeout_s=120.0,
         )
@@ -535,8 +541,8 @@ def native_reactor_member(lane: GraphLane) -> None:
     )
     wait_for(
         "the member reactor's worker to report",
-        lambda: (_reactor(stack, MEMBER_REACTOR) or {}).get("health") not in (
-            None, {"state": "unassigned"}, {"state": "starting"}
+        lambda: _reactor_state(stack, MEMBER_REACTOR) not in (
+            None, "unassigned", "starting"
         ),
         timeout_s=120.0,
     )

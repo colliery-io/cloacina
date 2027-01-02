@@ -3300,6 +3300,303 @@ mod refusals {
         }
     }
 
+    // ── CLOACINA-T-1793: the builds of a package cannot be read ──────────
+
+    mod unread_builds {
+        use super::*;
+        use crate::fleet_poll_dispatcher::FleetPollDispatcher;
+        use crate::reactor_assigner::ReactorAssigner;
+        use cloacina::cloacina_workflow_plugin::ReactorPackageMetadata;
+        use cloacina::fleet::{POLL_JOB_CAPABILITY, REACTOR_JOB_CAPABILITY, ReactorStartPacket};
+        use cloacina::reactor::host::{HostedReactorPart, ReactorHost};
+        use cloacina::trigger::{PollDispatcher, PollRequest};
+
+        /// The digest of the build for the platform of the agent.
+        const OF_THE_AGENT: &str = "digest-of-the-agent";
+
+        /// The server makes its answer before this time. A dispatch that sent a
+        /// packet waits longer for the agent.
+        const SOON: Duration = Duration::from_secs(5);
+
+        /// Writes a library of the package for the platform of the agents, as the
+        /// registry does after a per-target build.
+        async fn build_for_the_agents(dal: &DAL) {
+            use cloacina::dal::unified::models::NewPackageArtifact;
+            use cloacina::database::schema::unified::package_artifacts;
+            use cloacina::database::universal_types::{
+                UniversalBinary, UniversalTimestamp, UniversalUuid,
+            };
+            use diesel::prelude::*;
+
+            let row = NewPackageArtifact {
+                id: UniversalUuid::new_v4(),
+                package_name: "full_pkg".to_string(),
+                version: "1.0.0".to_string(),
+                tenant_id: None,
+                target_triple: host_target_triple(),
+                content_hash: OF_THE_AGENT.to_string(),
+                compiled_data: UniversalBinary::new(b"a library".to_vec()),
+                created_at: UniversalTimestamp::now(),
+            };
+            let stored: Result<usize, diesel::result::Error> =
+                cloacina::interact_on_backend!(dal, |conn| {
+                    diesel::insert_into(package_artifacts::table)
+                        .values(&row)
+                        .execute(conn)
+                });
+            assert_eq!(stored.unwrap(), 1);
+        }
+
+        /// A Rust package with its primary build for a different platform, and
+        /// a build for the platform of the agents. The tasks get no retry.
+        async fn two_builds() -> Stack {
+            let stack = stack(policy(1, RetryCondition::AllErrors)).await;
+            rust_build_of(&stack.dal, &compiler_target()).await;
+            build_for_the_agents(&stack.dal).await;
+            stack
+        }
+
+        /// What of the builds the server cannot read.
+        #[derive(Clone, Copy, Debug)]
+        enum Away {
+            /// The full table.
+            Builds,
+            /// The digests only: the list of the platforms still reads.
+            Digests,
+        }
+
+        impl Away {
+            async fn set(self, stack: &Stack, away: bool) {
+                use diesel::RunQueryDsl;
+                let sql = match (self, away) {
+                    (Self::Builds, true) => "ALTER TABLE package_artifacts RENAME TO away",
+                    (Self::Builds, false) => "ALTER TABLE away RENAME TO package_artifacts",
+                    (Self::Digests, true) => {
+                        "ALTER TABLE package_artifacts RENAME COLUMN content_hash TO away"
+                    }
+                    (Self::Digests, false) => {
+                        "ALTER TABLE package_artifacts RENAME COLUMN away TO content_hash"
+                    }
+                };
+                let conn = stack.db.get_sqlite_connection().await.unwrap();
+                conn.interact(move |c| diesel::sql_query(sql).execute(c))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+        }
+
+        async fn packets(
+            stack: &Stack,
+            agent: &str,
+        ) -> Vec<cloacina::models::delivery_outbox::DeliveryOutbox> {
+            stack
+                .dal
+                .delivery_outbox()
+                .list_open_for_recipient(&format!("agent:{agent}"), 100)
+                .await
+                .unwrap()
+        }
+
+        /// The task waits with its attempt kept and the reason `dispatch_retry`,
+        /// and the agent gets nothing. When the builds read again, the agent gets
+        /// its own build.
+        async fn the_task_waits(away: Away) {
+            let stack = two_builds().await;
+            let event = waiting_task(&stack.dal).await;
+            away.set(&stack, true).await;
+            let run = stack.executor.execute(event.clone());
+            let in_time = tokio::time::timeout(SOON, run).await;
+            away.set(&stack, false).await;
+            assert!(packets(&stack, AGENT).await.is_empty(), "{away:?}");
+            in_time.expect("no wait for an agent").expect("a result");
+
+            let after = row(&stack.dal, &event).await;
+            assert_eq!((after.status.as_str(), after.attempt), ("Ready", 1));
+            assert_eq!(
+                after.wait_reason.as_deref(),
+                Some(TaskWaitReason::DISPATCH_RETRY),
+                "{away:?}: {:?}",
+                after.wait_message
+            );
+            assert_eq!(after.claimed_by, None);
+            let placed = stack.dal.task_execution().fleet_placements().await;
+            assert!(placed.unwrap().is_empty(), "the agent has its room back");
+
+            let executor = stack.executor.clone();
+            let again = event.clone();
+            let run = tokio::spawn(async move { executor.execute(again).await });
+            let success = AgentOutcome::Success {
+                context: serde_json::json!({}),
+                removed_keys: Vec::new(),
+            };
+            let (_, packet) = agent_reports_on_attempt(&stack, &event, 0, success, None, 1).await;
+            run.await.unwrap().expect("the dispatch returns a result");
+            assert_eq!(packet.artifact.digest, OF_THE_AGENT);
+            assert_eq!(row(&stack.dal, &event).await.status, "Completed");
+        }
+
+        #[tokio::test]
+        async fn a_task_waits_when_the_platforms_cannot_be_read() {
+            the_task_waits(Away::Builds).await;
+        }
+
+        #[tokio::test]
+        async fn a_task_waits_when_the_build_for_its_agent_cannot_be_read() {
+            the_task_waits(Away::Digests).await;
+        }
+
+        /// An agent of the tenant `public` with one capability.
+        async fn agent_with(stack: &Stack, id: &str, capability: &str) -> Arc<AgentRegistry> {
+            let registry = Arc::new(AgentRegistry::new(
+                stack.db.clone(),
+                Duration::from_secs(60),
+            ));
+            registry
+                .register(
+                    FleetAgentRegistration {
+                        agent_id: id.to_string(),
+                        target_triple: host_target_triple(),
+                        capabilities: vec![capability.to_string()],
+                        max_concurrency: 1,
+                        cpu_millis: None,
+                        memory_bytes: None,
+                        agent_version: None,
+                        protocol_version: None,
+                        plugin_interface_version: Some(cloacina::fleet::PLUGIN_INTERFACE_VERSION),
+                    },
+                    Vec::new(),
+                    &cloacina::security::ownership::Principal {
+                        key_id: uuid::Uuid::new_v4(),
+                        tenant_id: Some("public".to_string()),
+                        is_admin: false,
+                    },
+                )
+                .await
+                .unwrap()
+                .expect("a new agent id is free");
+            registry
+        }
+
+        /// The poll says that the server could not read the builds. It does not
+        /// blame the agents, and no agent gets a build of a different platform.
+        #[tokio::test]
+        async fn a_poll_names_the_failed_read_and_sends_nothing() {
+            let stack = two_builds().await;
+            let registry = agent_with(&stack, "poller", POLL_JOB_CAPABILITY).await;
+            let dispatcher = FleetPollDispatcher::new(
+                stack.dal.clone(),
+                stack.dal.clone(),
+                registry,
+                stack.coordinator.clone(),
+                cloacina::delivery::WakeHandle::default(),
+                Duration::from_secs(30),
+            );
+            let request = PollRequest {
+                tenant_id: "public".into(),
+                package_name: "full_pkg".into(),
+                package_version: "1.0.0".into(),
+                trigger_name: "watch".into(),
+                workflow_name: "full_wf".into(),
+                poll_timeout: None,
+            };
+            for away in [Away::Builds, Away::Digests] {
+                away.set(&stack, true).await;
+                let answer = tokio::time::timeout(SOON, dispatcher.poll(&request)).await;
+                away.set(&stack, false).await;
+                assert!(packets(&stack, "poller").await.is_empty(), "{away:?}");
+                let missed = answer
+                    .expect("no wait for an agent")
+                    .unwrap_err()
+                    .to_string();
+                assert!(missed.contains("could not be read"), "{away:?}: {missed}");
+            }
+        }
+
+        struct OneSchema(DAL);
+
+        #[async_trait]
+        impl cloacina::computation_graph::scheduler::TenantDals for OneSchema {
+            async fn dal_for(&self, _tenant: &str) -> Result<DAL, String> {
+                Ok(self.0.clone())
+            }
+        }
+
+        fn reactor_part() -> HostedReactorPart {
+            HostedReactorPart {
+                reactor_name: "rx".into(),
+                package_name: "full_pkg".into(),
+                package_version: "1.0.0".into(),
+                reactor: Some(ReactorPackageMetadata {
+                    name: "rx".into(),
+                    package_name: "full_pkg".into(),
+                    reaction_mode: "when_any".into(),
+                    accumulators: Vec::new(),
+                    criteria_accumulators: Vec::new(),
+                    member: None,
+                }),
+                graph: None,
+                accumulator_overrides: Vec::new(),
+                entry_module: None,
+            }
+        }
+
+        /// The reactor gets no owner while the server cannot read the build for
+        /// the agent. The next tick after the read works starts it.
+        #[tokio::test]
+        async fn a_reactor_start_waits_for_the_build_of_its_agent() {
+            let stack = two_builds().await;
+            let registry = agent_with(&stack, "reactors", REACTOR_JOB_CAPABILITY).await;
+            let assigner = ReactorAssigner::new(
+                stack.dal.clone(),
+                Arc::new(OneSchema(stack.dal.clone())),
+                registry,
+                cloacina::delivery::WakeHandle::new(),
+            );
+            Away::Digests.set(&stack, true).await;
+            assigner.assign("public", reactor_part()).await.unwrap();
+            let placed = assigner.tick().await;
+            Away::Digests.set(&stack, false).await;
+            assert!(packets(&stack, "reactors").await.is_empty());
+            assert_eq!(placed, 0);
+
+            assert_eq!(assigner.tick().await, 1);
+            let sent = packets(&stack, "reactors").await;
+            let start: ReactorStartPacket = serde_json::from_slice(&sent[0].payload).unwrap();
+            assert_eq!(start.packages[0].artifact.digest, OF_THE_AGENT);
+        }
+
+        /// CLOACINA-T-1795: a package with only its primary build, for a
+        /// different platform. The agent does not get the reactor. It gets it
+        /// when the package has a build for its platform.
+        #[tokio::test]
+        async fn a_reactor_waits_for_a_build_for_the_platform_of_its_agent() {
+            let stack = stack(policy(1, RetryCondition::AllErrors)).await;
+            rust_build_of(&stack.dal, &compiler_target()).await;
+            let registry = agent_with(&stack, "reactors", REACTOR_JOB_CAPABILITY).await;
+            let assigner = ReactorAssigner::new(
+                stack.dal.clone(),
+                Arc::new(OneSchema(stack.dal.clone())),
+                registry,
+                cloacina::delivery::WakeHandle::new(),
+            );
+            assigner.assign("public", reactor_part()).await.unwrap();
+            assert_eq!(assigner.tick().await, 0);
+            assert!(packets(&stack, "reactors").await.is_empty());
+            let mut listed = assigner.reactors().await.unwrap();
+            assigner.explain_waits(&mut listed).await;
+            let why = listed[0].wait_reason.as_ref().expect("a reason");
+            assert_eq!(why.code, TaskWaitReason::PLATFORM, "{}", why.message);
+            assert!(why.message.contains(&compiler_target()), "{}", why.message);
+
+            build_for_the_agents(&stack.dal).await;
+            assert_eq!(assigner.tick().await, 1);
+            let sent = packets(&stack, "reactors").await;
+            let start: ReactorStartPacket = serde_json::from_slice(&sent[0].payload).unwrap();
+            assert_eq!(start.packages[0].artifact.digest, OF_THE_AGENT);
+        }
+    }
+
     // ── CLOACINA-T-1440: the exits of a dispatch before the packet ───────
     //
     // Each exit of `execute` before the enqueue sends no work packet and

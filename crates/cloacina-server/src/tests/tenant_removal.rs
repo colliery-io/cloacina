@@ -85,7 +85,7 @@ async fn roles_named(state: &AppState, name: &str) -> i64 {
     .await
 }
 
-async fn create(state: &AppState, token: &str, tenant: &str) -> StatusCode {
+pub(super) async fn create(state: &AppState, token: &str, tenant: &str) -> StatusCode {
     let request = axum::http::Request::builder()
         .method("POST")
         .uri("/v1/tenants")

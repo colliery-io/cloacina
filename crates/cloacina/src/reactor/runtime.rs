@@ -171,6 +171,10 @@ pub(crate) struct DirtyFlags {
     /// The flags started from a source list, and track only those sources
     /// (CLOACINA-T-1189).
     tracked: bool,
+    /// The sources whose flags the current fire cleared (CLOACINA-T-1792). A
+    /// state write during the fire stores them as set. So after a kill in the
+    /// fire, the fire runs again.
+    firing: std::collections::HashSet<SourceName>,
 }
 
 impl DirtyFlags {
@@ -178,6 +182,7 @@ impl DirtyFlags {
         Self {
             flags: HashMap::new(),
             tracked: false,
+            firing: Default::default(),
         }
     }
 
@@ -196,6 +201,7 @@ impl DirtyFlags {
         Self {
             flags,
             tracked: true,
+            firing: Default::default(),
         }
     }
 
@@ -218,6 +224,31 @@ impl DirtyFlags {
         for v in self.flags.values_mut() {
             *v = false;
         }
+    }
+
+    /// Clears the flags for a fire, and keeps the names of the set ones.
+    fn start_fire(&mut self) {
+        self.firing = self
+            .flags
+            .iter()
+            .filter(|(_, set)| **set)
+            .map(|(source, _)| source.clone())
+            .collect();
+        self.clear_all();
+    }
+
+    /// The fire ended: a state write no longer stores its flags as set.
+    fn end_fire(&mut self) {
+        self.firing.clear();
+    }
+
+    /// The flags for a state write, with the flags of the current fire.
+    fn stored(&self) -> HashMap<SourceName, bool> {
+        let mut flags = self.flags.clone();
+        for source in &self.firing {
+            flags.insert(source.clone(), true);
+        }
+        flags
     }
 }
 
@@ -257,6 +288,10 @@ pub enum ManualCommand {
 /// oldest waiter of [`ReactorHandle::barriers`]. The channel is first in,
 /// first out. So each boundary sent before the barrier is in the stored
 /// state.
+///
+/// When the write fails, the receiver drops the waiter with no answer. The
+/// scheduler sends a barrier for a checkpoint of a graph runner. A batch
+/// accumulator sends one behind each batch (CLOACINA-T-1792).
 pub(crate) const PERSIST_BARRIER_SOURCE: &str = "\u{0}cloacina.persist-barrier";
 
 /// The waiters of the persist barriers of a reactor, oldest first.
@@ -508,7 +543,8 @@ pub struct ReactorHandle {
     /// The live fire counters.
     pub stats: Arc<ReactorStats>,
     /// The waiters of the reactor's persist barriers (CLOACINA-T-1320). The
-    /// scheduler adds one before it sends a barrier on the boundary channel.
+    /// sender of a barrier adds one before it sends the barrier on the
+    /// boundary channel.
     pub barriers: PersistBarriers,
 }
 
@@ -689,6 +725,13 @@ impl ReactorRuntime {
         self
     }
 
+    /// Sets the waiters of the persist barriers. The accumulators of the
+    /// reactor share them (CLOACINA-T-1792).
+    pub(crate) fn with_barriers(mut self, barriers: PersistBarriers) -> Self {
+        self.barriers = barriers;
+        self
+    }
+
     /// Sets a hook that decides each fire.
     ///
     /// With it, the executor asks `evaluator.should_fire(snapshot)` on each
@@ -825,9 +868,14 @@ impl ReactorRuntime {
     ///   pause runs to its end.
     /// - A `sequential` boundary stays at the front of the queue until its
     ///   fire ends. So a state write during the fire keeps it.
-    /// - The reactor writes its state after each successful fire, before
-    ///   each drain of the `sequential` queue, at each persist barrier and at
-    ///   shutdown. A failed fire writes no state.
+    /// - The reactor writes its state after each fire, before each drain of
+    ///   the `sequential` queue, at each persist barrier and at shutdown. A
+    ///   state write during a fire stores the boundaries of the fire as not
+    ///   run.
+    /// - At start, a restored queue drains, and restored dirty flags fire the
+    ///   graph when they meet the criteria. No new boundary is necessary.
+    /// - At shutdown, the receiver task takes each boundary in the channel
+    ///   before the last state write.
     /// - A manual `ForceFire` or `FireWith` fires without the criteria or the
     ///   evaluator. Under `sequential`, it runs each queued boundary, and
     ///   with an empty queue it runs nothing.
@@ -859,7 +907,10 @@ impl ReactorRuntime {
     /// the queue, in that order. No step holds a lock across a call of the
     /// graph or the evaluator.
     ///
-    /// Each step takes the mutex of the persist barriers only to remove one
+    /// Each state write holds a lock of its own from the read of the state to
+    /// the end of the write. So an older state never replaces a newer one.
+    ///
+    /// Each step takes the mutex of the persist barriers only to remove a
     /// waiter.
     pub async fn run(mut self) {
         let strategy_label = self.strategy_label();
@@ -867,6 +918,7 @@ impl ReactorRuntime {
         let restored = self.restore_state().await;
         let dirty = Arc::new(RwLock::new(self.dirty_flags(restored.dirty)));
         if !self.wait_for_accumulators().await {
+            drop_waiters(&self.barriers);
             return;
         }
         self.report_health(ReactorHealth::Live);
@@ -894,6 +946,12 @@ impl ReactorRuntime {
             && self.store.as_ref().is_some_and(|s| s.fire_after_restore())
         {
             let _ = strategy_tx.try_send(StrategySignal::RestoredFire);
+        } else if !seq_queue.read().await.is_empty()
+            || (matches!(self.input_strategy, InputStrategy::Latest)
+                && dirty.read().await.any_set())
+        {
+            // CLOACINA-T-1792: what the earlier reactor took and did not run.
+            let _ = strategy_tx.try_send(StrategySignal::BoundaryReceived);
         }
 
         let writer = StateWriter {
@@ -905,6 +963,7 @@ impl ReactorRuntime {
             // failures in a row.
             persist_streak: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             health: self.health.clone(),
+            one_write: Arc::default(),
         };
         let receiver = BoundaryReceiver {
             accumulator_rx: self.accumulator_rx,
@@ -920,6 +979,8 @@ impl ReactorRuntime {
         };
         let receiver_handle = tokio::spawn(receiver.run());
 
+        let last_writer = writer.clone();
+        let last_queue = seq_queue.clone();
         let executor = FireExecutor {
             graph: self.graph.clone(),
             criteria: self.criteria,
@@ -936,7 +997,11 @@ impl ReactorRuntime {
         };
         executor.run(strategy_rx, self.shutdown.clone()).await;
 
+        // CLOACINA-T-1792: the receiver takes what is in the channel before the
+        // last write, so the next start has it.
         let _ = receiver_handle.await;
+        last_writer.persist(Some(&last_queue)).await;
+        drop_waiters(&self.barriers);
     }
 
     /// The `strategy` label of the metric `cloacina_reactor_fires_total`. It
@@ -1121,6 +1186,11 @@ impl ReactorRuntime {
     }
 }
 
+/// Drops the waiters of a reactor that ended: no barrier answers them.
+fn drop_waiters(barriers: &PersistBarriers) {
+    barriers.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 /// What [`ReactorRuntime::restore_state`] read from the store.
 #[derive(Default)]
 struct RestoredState {
@@ -1185,12 +1255,18 @@ struct StateWriter {
     dirty: Arc<RwLock<DirtyFlags>>,
     persist_streak: Arc<std::sync::atomic::AtomicU32>,
     health: Option<watch::Sender<ReactorHealth>>,
+    /// Held for the time of one write (CLOACINA-T-1792). The receiver task
+    /// and the executor write at the same time, and the newer state must be
+    /// the last one.
+    one_write: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl StateWriter {
     /// Writes the cache, the dirty flags and, when given, the `sequential`
-    /// queue. See [`persist_reactor_state`].
-    async fn persist(&self, seq_queue: Option<&SeqQueue>) {
+    /// queue. Gives false when the write failed. See
+    /// [`persist_reactor_state`].
+    async fn persist(&self, seq_queue: Option<&SeqQueue>) -> bool {
+        let _one_write = self.one_write.lock().await;
         persist_reactor_state(
             &self.store,
             &self.graph_name,
@@ -1200,7 +1276,7 @@ impl StateWriter {
             &self.persist_streak,
             &self.health,
         )
-        .await;
+        .await
     }
 }
 
@@ -1260,6 +1336,23 @@ impl BoundaryReceiver {
                 }
             }
         }
+        self.take_the_rest(held).await;
+    }
+
+    /// Takes each boundary that is in the channel at shutdown, and the held
+    /// one (CLOACINA-T-1792). The queue cap does not apply: the executor
+    /// drains the queue no more, and the last state write keeps it.
+    async fn take_the_rest(&mut self, mut held: Option<(SourceName, Vec<u8>)>) {
+        self.accumulator_rx.close();
+        loop {
+            if let Some((source, bytes)) = held.take() {
+                self.room.push(&self.seq_queue, source, bytes).await;
+            }
+            let Some((source, bytes)) = self.accumulator_rx.recv().await else {
+                break;
+            };
+            held = self.take_boundary(source, bytes).await;
+        }
     }
 
     /// Takes one boundary. Under `latest`, it writes the value to the cache
@@ -1267,16 +1360,25 @@ impl BoundaryReceiver {
     /// boundary on the queue. Then it signals the executor.
     ///
     /// Gives the boundary back when the queue is at its cap. A persist
-    /// barrier is not a boundary: see [`Self::answer_persist_barrier`].
+    /// barrier is not a boundary: see [`Self::answer_persist_barriers`].
     async fn take_boundary(
         &mut self,
         source: SourceName,
         bytes: Vec<u8>,
     ) -> Option<(SourceName, Vec<u8>)> {
         if source.as_str() == PERSIST_BARRIER_SOURCE {
-            self.answer_persist_barrier().await;
-            return None;
+            return self.answer_persist_barriers().await;
         }
+        self.keep_boundary(source, bytes).await
+    }
+
+    /// The part of [`Self::take_boundary`] for a boundary that is not a
+    /// barrier.
+    async fn keep_boundary(
+        &mut self,
+        source: SourceName,
+        bytes: Vec<u8>,
+    ) -> Option<(SourceName, Vec<u8>)> {
         self.record_arrival(&source);
         match self.input_strategy {
             InputStrategy::Latest => {
@@ -1306,17 +1408,38 @@ impl BoundaryReceiver {
     }
 
     /// CLOACINA-T-1320: writes the state, with each boundary taken before the
-    /// barrier, and answers the oldest waiter.
-    async fn answer_persist_barrier(&self) {
-        self.writer.persist(Some(&self.seq_queue)).await;
-        let waiter = self
-            .barriers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pop_front();
-        if let Some(waiter) = waiter {
-            let _ = waiter.send(());
+    /// barrier, and answers the oldest waiter. After a failed write, it drops
+    /// the waiter with no answer.
+    ///
+    /// CLOACINA-T-1794: first it takes what is in the channel. One write then
+    /// answers the barriers of many boundaries. Gives a boundary back when the
+    /// queue is at its cap, as [`Self::take_boundary`] does.
+    async fn answer_persist_barriers(&mut self) -> Option<(SourceName, Vec<u8>)> {
+        let mut barriers = 1;
+        let mut held = None;
+        for _ in 0..self.accumulator_rx.len() {
+            let Ok((source, bytes)) = self.accumulator_rx.try_recv() else {
+                break;
+            };
+            if source.as_str() == PERSIST_BARRIER_SOURCE {
+                barriers += 1;
+                continue;
+            }
+            held = self.keep_boundary(source, bytes).await;
+            if held.is_some() {
+                break;
+            }
         }
+        let stored = self.writer.persist(Some(&self.seq_queue)).await;
+        let mut waiters = self.barriers.lock().unwrap_or_else(|e| e.into_inner());
+        for _ in 0..barriers {
+            if let Some(waiter) = waiters.pop_front()
+                && stored
+            {
+                let _ = waiter.send(());
+            }
+        }
+        held
     }
 
     /// Records the time of a boundary of `source`, and sets the cache age of
@@ -1378,8 +1501,7 @@ struct FireStart {
 }
 
 impl FireExecutor {
-    /// Takes signals until shutdown. At shutdown, it writes the state with
-    /// the queue.
+    /// Takes signals until shutdown.
     async fn run(
         self,
         mut strategy_rx: mpsc::Receiver<StrategySignal>,
@@ -1398,7 +1520,6 @@ impl FireExecutor {
                 }
                 _ = shutdown.changed() => {
                     tracing::debug!("reactor executor shutting down");
-                    self.writer.persist(Some(&self.seq_queue)).await;
                     break;
                 }
             }
@@ -1422,7 +1543,7 @@ impl FireExecutor {
     /// The `latest` strategy: on a boundary, the evaluator decides, else the
     /// criteria over the dirty flags. A manual or restored fire always fires.
     /// When the graph fires and the pause flag is off, it runs once on a snapshot of
-    /// the cache. A successful fire writes the state with no queue.
+    /// the cache. Then it writes the state with no queue.
     async fn fire_latest(&self, signal: StrategySignal, is_manual: bool) {
         let should_run = match signal {
             StrategySignal::BoundaryReceived => match self.evaluator {
@@ -1435,17 +1556,19 @@ impl FireExecutor {
             return;
         }
         let snapshot = self.writer.cache.read().await.snapshot();
-        self.writer.dirty.write().await.clear_all();
+        self.writer.dirty.write().await.start_fire();
         let (result, fire) = self.traverse(snapshot).await;
+        self.writer.dirty.write().await.end_fire();
         match &result {
             GraphResult::Completed { outputs_json, .. } => {
-                self.complete(fire, outputs_json, is_manual, None).await;
+                self.complete(fire, outputs_json, is_manual);
             }
             GraphResult::Error(e) => {
                 self.record_failure(fire, e, is_manual);
                 tracing::error!(graph = %self.writer.graph_name, "graph execution failed: {}", e);
             }
         }
+        self.writer.persist(None).await;
     }
 
     /// The `sequential` strategy. When paused, it does nothing. Else it
@@ -1513,24 +1636,25 @@ impl FireExecutor {
     }
 
     /// Fires the graph on the front boundary of the queue. The boundary
-    /// leaves the queue when the fire ends. A successful fire writes the
-    /// state with the queue.
+    /// leaves the queue when the fire ends. Then it writes the state with the
+    /// queue.
     async fn fire_queued(&self, is_manual: bool) {
         let snapshot = self.writer.cache.read().await.snapshot();
-        self.writer.dirty.write().await.clear_all();
+        self.writer.dirty.write().await.start_fire();
         let (result, fire) = self.traverse(snapshot).await;
         // The fire is over: the boundary leaves the queue.
+        self.writer.dirty.write().await.end_fire();
         self.room.pop(&self.seq_queue).await;
         match &result {
             GraphResult::Completed { outputs_json, .. } => {
-                self.complete(fire, outputs_json, is_manual, Some(&self.seq_queue))
-                    .await;
+                self.complete(fire, outputs_json, is_manual);
             }
             GraphResult::Error(e) => {
                 self.record_failure(fire, e, is_manual);
                 tracing::error!("graph execution failed: {}", e);
             }
         }
+        self.writer.persist(Some(&self.seq_queue)).await;
     }
 
     /// Runs one traversal of the graph on `snapshot`. It writes the firing
@@ -1566,14 +1690,8 @@ impl FireExecutor {
         (result, FireStart { inputs, started })
     }
 
-    /// Records a successful fire, and writes the state.
-    async fn complete(
-        &self,
-        fire: FireStart,
-        outputs_json: &[serde_json::Value],
-        is_manual: bool,
-        seq_queue: Option<&SeqQueue>,
-    ) {
+    /// Records a successful fire.
+    fn complete(&self, fire: FireStart, outputs_json: &[serde_json::Value], is_manual: bool) {
         let fires = self.stats.record_fire(
             fire.started.elapsed().as_millis() as u64,
             fire.inputs,
@@ -1581,7 +1699,6 @@ impl FireExecutor {
             is_manual,
         );
         tracing::info!(graph = %self.writer.graph_name, fires, "graph execution completed");
-        self.writer.persist(seq_queue).await;
     }
 
     /// Records a failed fire.
@@ -1658,7 +1775,8 @@ async fn write_reactor_firing(
 const PERSIST_FAILURE_DEGRADE_THRESHOLD: u32 = 5;
 
 /// Writes the state of the reactor to the store. A failure goes to the log,
-/// and the call goes on.
+/// and the call goes on. Gives false when the state is not in the store. With
+/// no store or no graph name, there is nothing to write, and it gives true.
 ///
 /// `persist_streak` counts the failures in a row. After
 /// `PERSIST_FAILURE_DEGRADE_THRESHOLD` failures in a row, the reactor goes to
@@ -1676,11 +1794,12 @@ async fn persist_reactor_state(
     seq_queue: Option<&SeqQueue>,
     persist_streak: &Arc<std::sync::atomic::AtomicU32>,
     health: &Option<watch::Sender<ReactorHealth>>,
-) {
+) -> bool {
     let dal = match dal {
         Some(d) if !graph_name.is_empty() => d,
-        _ => return,
+        _ => return true,
     };
+    let mut complete = true;
 
     let cache_snapshot = cache.read().await;
     let dirty_snapshot = dirty.read().await;
@@ -1693,16 +1812,16 @@ async fn persist_reactor_state(
         Err(e) => {
             tracing::warn!(graph = %graph_name, "cache serialization failed: {}", e);
             record_reactor_persist_failure(graph_name, "cache_serialize", persist_streak, health);
-            return;
+            return false;
         }
     };
 
-    let dirty_bytes = match serde_json::to_vec(&dirty_snapshot.flags) {
+    let dirty_bytes = match serde_json::to_vec(&dirty_snapshot.stored()) {
         Ok(b) => b,
         Err(e) => {
             tracing::warn!(graph = %graph_name, "dirty flags serialization failed: {}", e);
             record_reactor_persist_failure(graph_name, "dirty_serialize", persist_streak, health);
-            return;
+            return false;
         }
     };
 
@@ -1721,6 +1840,7 @@ async fn persist_reactor_state(
                         persist_streak,
                         health,
                     );
+                    complete = false;
                     None
                 }
             }
@@ -1735,7 +1855,7 @@ async fn persist_reactor_state(
     {
         tracing::warn!(graph = %graph_name, "reactor state persistence failed: {}", e);
         record_reactor_persist_failure(graph_name, "save", persist_streak, health);
-        return;
+        return false;
     }
 
     // Success path — reset streak and recover health if we'd previously
@@ -1747,6 +1867,7 @@ async fn persist_reactor_state(
         tracing::info!(graph = %graph_name, "persist recovered after {} failures", prev);
         let _ = tx.send(ReactorHealth::Live);
     }
+    complete
 }
 
 /// Adds one to the counter of state write failures of a reactor, and to its
@@ -1783,4 +1904,4 @@ fn record_reactor_persist_failure(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

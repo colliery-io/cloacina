@@ -572,10 +572,12 @@ impl<'a> SchedulerLoop<'a> {
                         .update_workflow_task_readiness(execution, execution_tasks, statuses)
                         .await
                     {
-                        Ok(()) => self.readiness_recovered(execution.id),
+                        Ok(None) => self.readiness_recovered(execution.id),
+                        Ok(Some(not_loaded)) => {
+                            self.wait_for_code(execution, not_loaded).await;
+                        }
                         Err(e) => {
                             self.readiness_failed(execution.id, e.to_string());
-                            continue;
                         }
                     }
                 }
@@ -616,16 +618,43 @@ impl<'a> SchedulerLoop<'a> {
         Ok(())
     }
 
+    /// This process has no code for a task of `run` that waits
+    /// (CLOACINA-T-1787). It logs why, and writes it on the waiting tasks,
+    /// where the API shows it. The run stays open: a process with the code can
+    /// continue it. The write goes with the log lines, at most once a minute,
+    /// because a process with the code clears the reason.
+    async fn wait_for_code(&self, run: &WorkflowExecutionRecord, not_loaded: String) {
+        let message = format!(
+            "{not_loaded}; to continue the run, start the program or load the package \
+             that has its tasks, or cancel the run"
+        );
+        if !self.readiness_failed(run.id, message.clone()) {
+            return;
+        }
+        if let Err(e) = self
+            .dal
+            .task_execution()
+            .wait_not_loaded(run.id, &message)
+            .await
+        {
+            warn!(
+                "The wait reason of workflow execution {} was not saved: {}",
+                run.id, e
+            );
+        }
+    }
+
     /// Record and log a failed readiness update of `run` (CLOACINA-T-1253).
     /// It logs a new error at once. It logs the same error at most once per
     /// [`READINESS_ERROR_LOG_INTERVAL`], with the count of passes since the last line.
-    fn readiness_failed(&self, run: UniversalUuid, error: String) {
+    /// Returns whether it logged a line.
+    fn readiness_failed(&self, run: UniversalUuid, error: String) -> bool {
         let log = self
             .readiness_errors
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .failed(run, error.clone(), std::time::Instant::now());
-        match log {
+        match &log {
             ReadinessLog::New => error!(
                 workflow_execution_id = %run,
                 "Failed to update task readiness for workflow execution {}: {} \
@@ -645,6 +674,7 @@ impl<'a> SchedulerLoop<'a> {
             ),
             ReadinessLog::Quiet => {}
         }
+        log != ReadinessLog::Quiet
     }
 
     /// The update of the readiness of `run` succeeded, or it has no more tasks to make
@@ -1301,9 +1331,15 @@ mod missing_dependency_tests {
 
     /// A runtime with the workflow `act` depends on `plan`.
     fn loaded() -> Arc<Runtime> {
+        loaded_as(PACKAGE)
+    }
+
+    /// The same workflow of `package`.
+    fn loaded_as(package: &str) -> Arc<Runtime> {
+        let ns = |task: &str| TaskNamespace::new("public", package, WORKFLOW, task);
         let runtime = Arc::new(Runtime::empty());
         let mut workflow = crate::workflow::Workflow::new(WORKFLOW);
-        workflow.set_package(PACKAGE);
+        workflow.set_package(package);
         workflow
             .add_task(Arc::new(DepTask {
                 id: "plan".into(),
@@ -1414,6 +1450,65 @@ mod missing_dependency_tests {
             lines[1].contains(&format!("{PASSES} more passes")),
             "the line after a minute has the count of passes since: {}",
             lines[1]
+        );
+    }
+
+    /// CLOACINA-T-1787: a process with the workflow of another crate name says
+    /// why the run waits. A process with the code of the run clears the reason
+    /// and continues the run.
+    #[tokio::test]
+    async fn a_task_that_is_not_loaded_gets_a_reason_until_its_code_is_back() {
+        let dal = DAL::new(crate::database::test_database().await);
+        let run = dal
+            .workflow_execution()
+            .create(NewWorkflowExecution {
+                workflow_name: WORKFLOW.into(),
+                workflow_version: "1.0".into(),
+                status: "Running".into(),
+                context_id: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        let mut ids = Vec::new();
+        for (task, status) in [("plan", "Running"), ("act", "NotStarted")] {
+            let row = NewTaskExecution {
+                workflow_execution_id: run,
+                task_name: ns(task).to_string(),
+                status: status.into(),
+                attempt: 1,
+                max_attempts: 1,
+                trigger_rules: r#"{"type":"Always"}"#.into(),
+                task_configuration: "{}".into(),
+            };
+            ids.push(dal.task_execution().create(row).await.unwrap().id);
+        }
+        let (plan, act) = (ids[0], ids[1]);
+        let pass_with = async |runtime: Arc<Runtime>| {
+            let interval = Duration::from_millis(100);
+            SchedulerLoop::with_dispatcher(&dal, runtime, Uuid::new_v4(), interval, None)
+                .process_active_executions()
+                .await
+                .unwrap();
+            let row = dal.task_execution().get_by_id(act).await.unwrap();
+            (row.status, row.wait_message.unwrap_or_default())
+        };
+
+        let (status, why) = pass_with(loaded_as("new_name")).await;
+        assert_eq!(status, "NotStarted");
+        assert!(why.contains("`new_name`, not of `dep_pkg`"), "{why}");
+        let (_, why) = pass_with(Arc::new(Runtime::empty())).await;
+        assert!(why.contains("no workflow `dep_wf` is loaded"), "{why}");
+
+        // `act` still waits for `plan`, and has no other reason.
+        let waits = ("NotStarted".to_string(), String::new());
+        assert_eq!(pass_with(loaded()).await, waits);
+        pass_with(loaded_as("new_name")).await;
+        let tasks = dal.task_execution();
+        assert!(tasks.mark_completed(plan, None).await.unwrap());
+        assert_eq!(
+            pass_with(loaded()).await,
+            ("Ready".to_string(), String::new())
         );
     }
 

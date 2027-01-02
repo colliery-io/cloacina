@@ -30,7 +30,10 @@ use crate::database::universal_types::{UniversalBool, UniversalTimestamp, Univer
 use crate::models::workflow_packages::WorkflowPackage;
 use crate::registry::error::RegistryError;
 use crate::registry::package_metadata::PackageMetadata;
+use diesel::dsl::sql;
+use diesel::expression::SqlLiteral;
 use diesel::prelude::*;
+use diesel::sql_types::Bool;
 use uuid::Uuid;
 
 /// Data access layer for workflow package operations with runtime backend selection.
@@ -143,6 +146,55 @@ impl<'a> WorkflowPackagesDAL<'a> {
                 })
             })
             .collect()
+    }
+
+    /// The names of the poll triggers of each active package version, from its
+    /// metadata document (CLOACINA-T-1878). A package with no poll trigger, with
+    /// no document, or with a document that does not parse, is not in the list.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
+    #[cfg_attr(not(feature = "test-support"), doc(hidden))] // Not API: the server uses it.
+    pub async fn poll_triggers_by_package(
+        &self,
+    ) -> Result<Vec<(String, Vec<String>)>, RegistryError> {
+        #[derive(serde::Deserialize)]
+        struct Document {
+            #[serde(default)]
+            triggers: Vec<Trigger>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Trigger {
+            name: String,
+            #[serde(default)]
+            cron_expression: Option<String>,
+        }
+        let rows: Vec<(String, Option<String>)> = crate::interact_on_backend!(self.dal, |conn| {
+            workflow_packages::table
+                .filter(workflow_packages::tenant_id.is_null())
+                .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                .filter(workflow_packages::build_status.eq("success"))
+                .select((
+                    workflow_packages::package_name,
+                    workflow_packages::metadata_document,
+                ))
+                .load(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(package, document)| {
+                let document: Document = serde_json::from_str(&document?).ok()?;
+                let polls: Vec<String> = document
+                    .triggers
+                    .into_iter()
+                    .filter(|t| t.cron_expression.is_none())
+                    .map(|t| t.name)
+                    .collect();
+                (!polls.is_empty()).then_some((package, polls))
+            })
+            .collect())
     }
 
     /// Retrieve package metadata by UUID from the database.
@@ -1096,11 +1148,12 @@ impl<'a> WorkflowPackagesDAL<'a> {
         };
 
         let package_id = pinned.package_id;
-        let row: Option<UnifiedWorkflowPackage> = crate::interact_on_backend!(self.dal, |conn| {
+        let row: Option<DispatchRow> = crate::interact_on_backend!(self.dal, |conn| {
             workflow_packages::table
                 .filter(workflow_packages::id.eq(package_id))
                 .filter(workflow_packages::build_status.eq("success"))
-                .first::<UnifiedWorkflowPackage>(conn)
+                .select(DispatchRow::as_select())
+                .first(conn)
                 .optional()
         })
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
@@ -1334,7 +1387,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
         &self,
         package_name: &str,
         tenant_id: Option<&str>,
-    ) -> Result<Option<UnifiedWorkflowPackage>, RegistryError> {
+    ) -> Result<Option<DispatchRow>, RegistryError> {
         let package_name = package_name.to_string();
         let tenant_id = tenant_id.map(|s| s.to_string());
         crate::interact_on_backend!(self.dal, |conn| {
@@ -1345,11 +1398,13 @@ impl<'a> WorkflowPackagesDAL<'a> {
             match tenant_id {
                 Some(t) => base
                     .filter(workflow_packages::tenant_id.eq(t))
-                    .first::<UnifiedWorkflowPackage>(conn)
+                    .select(DispatchRow::as_select())
+                    .first(conn)
                     .optional(),
                 None => base
                     .filter(workflow_packages::tenant_id.is_null())
-                    .first::<UnifiedWorkflowPackage>(conn)
+                    .select(DispatchRow::as_select())
+                    .first(conn)
                     .optional(),
             }
         })
@@ -1488,19 +1543,31 @@ impl<'a> WorkflowPackagesDAL<'a> {
         let row = self
             .get_active_row_for_package(package_name, tenant_id)
             .await?;
-        Ok(row.map(|r| {
-            let UnifiedWorkflowPackage {
-                content_hash,
-                compiled_data,
-                ..
-            } = r;
-            let has_cdylib = compiled_data
-                .map(|b| !b.into_inner().is_empty())
-                .unwrap_or(false);
-            let language = if has_cdylib { "rust" } else { "python" }.to_string();
-            (content_hash, language)
-        }))
+        Ok(row
+            .map(DispatchPackage::from_row)
+            .map(|p| (p.content_hash, p.language)))
     }
+}
+
+/// The columns of a package row that [`DispatchPackage`] needs (CLOACINA-T-1878).
+/// The library is some megabytes, and the fleet loop reads the builds on each
+/// tick. Thus the database gives only whether there is a library.
+#[derive(Debug, Queryable, Selectable)]
+#[diesel(table_name = workflow_packages)]
+struct DispatchRow {
+    id: UniversalUuid,
+    version: String,
+    metadata: String,
+    content_hash: String,
+    superseded: UniversalBool,
+    metadata_document: Option<String>,
+    plugin_interface_version: Option<i32>,
+    interface_checked_for: Option<i32>,
+    needs_new_build: Option<String>,
+    // The two databases get the length with no read of the bytes.
+    #[diesel(select_expression = sql::<Bool>("COALESCE(LENGTH(compiled_data), 0) > 0"))]
+    #[diesel(select_expression_type = SqlLiteral<Bool>)]
+    has_library: bool,
 }
 
 /// What fleet dispatch needs to know about the package version a task runs on
@@ -1614,11 +1681,8 @@ impl VersionTaskEdges {
 }
 
 impl DispatchPackage {
-    fn from_row(row: UnifiedWorkflowPackage) -> Self {
-        let has_cdylib = row
-            .compiled_data
-            .map(|b| !b.into_inner().is_empty())
-            .unwrap_or(false);
+    fn from_row(row: DispatchRow) -> Self {
+        let has_cdylib = row.has_library;
         let python_platforms = if has_cdylib {
             None
         } else {

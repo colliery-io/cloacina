@@ -801,10 +801,14 @@ position there and nowhere else.
 
 When the host calls it depends on where the reactor runs:
 
-- With a state store in the database (a server with `--single-trust`), when
-  the host saves the boundary of the event.
+- With a state store in the database (a server with `--single-trust`, or an
+  embedded runner), when the stored state of the reactor has the event.
 - In a worker on an agent, when the server has stored the checkpoint that
   covers the event.
+- With no state store, when the reactor takes the event.
+
+The count can come late: a reactor at its queue cap takes no event, and a failed
+state write gives no count. The next successful write covers those events.
 
 After a restart the source reads again a message that the host did not store,
 so delivery is at least once. `acked = true` is valid only with `mode = stream`.

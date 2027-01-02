@@ -69,7 +69,10 @@ use std::sync::Arc;
 #[cfg(feature = "sqlite")]
 use tempfile::TempDir;
 use thiserror::Error;
-use tracing::{info, warn};
+use tracing::info;
+#[cfg(feature = "sqlite")]
+use tracing::warn;
+#[cfg(any(feature = "postgres", test))]
 use url::Url;
 
 #[cfg(feature = "postgres")]
@@ -740,7 +743,7 @@ impl Database {
                     .map_or(String::new(), |s| format!(" with schema '{}'", s))
             );
 
-            return Ok(Self {
+            Ok(Self {
                 pool,
                 backend: BackendType::Postgres,
                 schema: validated_schema,
@@ -749,12 +752,13 @@ impl Database {
                 endpoint: endpoint_of(&endpoint_source),
                 #[cfg(feature = "sqlite")]
                 _memory_folder: None,
-            });
+            })
         }
 
         #[cfg(all(feature = "sqlite", not(feature = "postgres")))]
         {
-            let _ = backend; // suppress unused warning
+            // A SQLite pool has its own size.
+            let _ = (backend, max_size);
             let (connection_url, memory_folder) =
                 Self::materialize_sqlite_connection(connection_string)?;
             let manager = SqliteManager::new(connection_url, SqliteRuntime::Tokio1);
@@ -776,7 +780,7 @@ impl Database {
                 sqlite_pool_size
             );
 
-            return Ok(Self {
+            Ok(Self {
                 pool,
                 backend: BackendType::Sqlite,
                 schema: validated_schema,
@@ -784,7 +788,7 @@ impl Database {
                 path_head: None,
                 endpoint: None,
                 _memory_folder: memory_folder,
-            });
+            })
         }
     }
 
@@ -946,6 +950,7 @@ impl Database {
     /// Thus `--database-url postgres://…/mydb` connects to `mydb`, not to the
     /// `database_name` of the caller. The server passes `"cloacina"` there
     /// (CLOACINA-T-0649).
+    #[cfg(any(feature = "postgres", test))]
     fn build_postgres_url(base_url: &str, database_name: &str) -> Result<String, url::ParseError> {
         let mut url = Url::parse(base_url)?;
         let has_explicit_db = !url.path().trim_start_matches('/').is_empty();
@@ -1102,8 +1107,7 @@ impl Database {
                     .map(|_| ())
             })
             .await
-            .map_err(|e| format!("Failed to run migrations: {}", e))?
-            .map_err(|e| e)?;
+            .map_err(|e| format!("Failed to run migrations: {}", e))??;
         }
 
         #[cfg(all(feature = "sqlite", not(feature = "postgres")))]
@@ -1126,8 +1130,7 @@ impl Database {
                     .map(|_| ())
             })
             .await
-            .map_err(|e| format!("Failed to run migrations: {}", e))?
-            .map_err(|e| e)?;
+            .map_err(|e| format!("Failed to run migrations: {}", e))??;
         }
 
         Ok(())

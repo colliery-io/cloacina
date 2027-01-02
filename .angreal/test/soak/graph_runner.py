@@ -117,8 +117,8 @@ def _running(stack: FleetStack, reported_since: float | None = None) -> bool:
     (a Unix time): the owner of each has reported after that moment, so a
     report of an owner that was killed does not count."""
     listed = _reactors(stack)
-    idle = ({"state": "unassigned"}, {"state": "starting"})
-    if not all(name in listed and listed[name]["health"] not in idle for name in REACTORS):
+    idle = ("unassigned", "starting")
+    if not all(name in listed and listed[name]["health"].get("state") not in idle for name in REACTORS):
         return False
     if reported_since is None:
         return True

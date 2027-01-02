@@ -20,6 +20,7 @@
 //! the trigger rules, it updates the readiness of tasks. The scheduler loop
 //! dispatches the Ready tasks separately.
 
+use cloacina_api_types::TaskWaitReason;
 use tracing::{debug, info, warn};
 
 use std::collections::HashMap;
@@ -222,12 +223,15 @@ impl<'a> StateManager<'a> {
     /// dependencies have ended but its trigger rules fail, this marks it as Skipped.
     /// The `dispatch_ready_tasks()` method of the scheduler loop dispatches the
     /// tasks to the executors separately.
+    ///
+    /// Gives the reason when this process has no code for a task that waits
+    /// (CLOACINA-T-1787): the execution cannot continue here.
     pub(super) async fn update_workflow_task_readiness(
         &self,
         workflow_execution: &WorkflowExecutionRecord,
         pending_tasks: &[TaskExecution],
         statuses: &HashMap<String, String>,
-    ) -> Result<(), ValidationError> {
+    ) -> Result<Option<String>, ValidationError> {
         let workflow_execution_id = workflow_execution.id;
         // CLOACINA-T-1146: the edges of the version the execution is pinned to.
         let pinned = self.pinned_edges(workflow_execution, pending_tasks).await?;
@@ -237,8 +241,20 @@ impl<'a> StateManager<'a> {
         for task_execution in pending_tasks {
             // CLOACINA-T-0745: dependency gating resolves from the pre-loaded
             // per-execution status map — no per-task DB round-trips.
-            let dependencies =
-                self.task_dependencies(task_execution, workflow_execution, pinned.as_deref())?;
+            let dependencies = match self.task_dependencies(
+                task_execution,
+                workflow_execution,
+                pinned.as_deref(),
+            )? {
+                Ok(dependencies) => dependencies,
+                Err(not_loaded) => return Ok(Some(not_loaded)),
+            };
+            if task_execution.wait_reason.as_deref() == Some(TaskWaitReason::TASK_NOT_LOADED) {
+                self.dal
+                    .task_execution()
+                    .clear_not_loaded(workflow_execution_id)
+                    .await?;
+            }
 
             if dependencies_ended(task_execution, &dependencies, statuses, &mut missing) {
                 // All dependencies are in terminal states, now evaluate trigger rules
@@ -271,7 +287,7 @@ impl<'a> StateManager<'a> {
         }
         self.report_missing_dependencies(workflow_execution_id, missing);
 
-        Ok(())
+        Ok(None)
     }
 
     /// The dependencies of a task in its execution.
@@ -282,18 +298,21 @@ impl<'a> StateManager<'a> {
     /// CLOACINA-T-1146: `pinned` holds the edges of the version of the pin of the
     /// execution. With it, the dependencies of a task are those of that version.
     /// A task that the version does not list, or no `pinned`, uses the loaded workflow.
+    ///
+    /// The inner error is the reason when the loaded workflow does not have the
+    /// task (CLOACINA-T-1787).
     fn task_dependencies(
         &self,
         task_execution: &TaskExecution,
         workflow_execution: &WorkflowExecutionRecord,
         pinned: Option<&VersionTaskEdges>,
-    ) -> Result<Vec<TaskNamespace>, ValidationError> {
+    ) -> Result<Result<Vec<TaskNamespace>, String>, ValidationError> {
         // Parse the task name string to TaskNamespace
         let task_namespace = TaskNamespace::from_string(&task_execution.task_name)
             .map_err(ValidationError::InvalidTaskName)?;
 
         match pinned.map(|edges| edges.dependencies_of(&task_namespace)) {
-            Some(Ok(dependencies)) => return Ok(dependencies),
+            Some(Ok(dependencies)) => return Ok(Ok(dependencies)),
             // The task fails at dispatch, which reads the same version.
             Some(Err(e)) => warn!(
                 "{}; task '{}' uses the edges of the loaded workflow",
@@ -301,16 +320,14 @@ impl<'a> StateManager<'a> {
             ),
             None => {}
         }
-        let workflow = self
+        let dependencies = self
             .runtime
             .get_workflow(&workflow_execution.workflow_name)
-            .ok_or_else(|| {
-                ValidationError::WorkflowNotFound(workflow_execution.workflow_name.clone())
-            })?;
-        Ok(workflow
-            .get_dependencies(&task_namespace)
-            .map_err(|e| ValidationError::InvalidTaskName(e.to_string()))?
-            .to_vec())
+            .and_then(|workflow| {
+                let dependencies = workflow.get_dependencies(&task_namespace).ok()?;
+                Some(dependencies.to_vec())
+            });
+        Ok(dependencies.ok_or_else(|| self.runtime.why_not_loaded(&task_namespace)))
     }
 
     /// Evaluates trigger rules for a task based on its configuration.
