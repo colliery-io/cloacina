@@ -45,6 +45,7 @@ pub mod fleet_coordinator;
 pub mod fleet_executor;
 pub mod fleet_poll_dispatcher;
 pub mod fleet_sweep;
+pub mod package_needs;
 pub mod package_sources;
 pub mod placement_check;
 pub mod reactor_assigner;

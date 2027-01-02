@@ -49,6 +49,8 @@ use cloacina_fleet_protocol::EphemeralKeyEntry;
 use cloacina_service_dal::ServiceDal;
 use cloacina_service_dal::{FleetAgent, FleetAgentRegistration};
 
+use crate::package_needs::PackageNeeds;
+
 /// The roster of the agents, for each replica of the server. See the module
 /// documentation.
 pub struct AgentRegistry {
@@ -485,36 +487,15 @@ pub(crate) fn over_committed(agent: &FleetAgent, load: &AgentLoad) -> bool {
             .is_some_and(|total| load.memory_bytes > total)
 }
 
-/// Whether this agent can run this package at all. This is not whether it has
-/// room now.
-///
-/// `runnable_triples == None` means "each architecture is good" (an
-/// interpreted package, for example Python). This is the one place that
-/// decides it. Thus a new rule about which agents can run a package has one
-/// home.
-fn can_run_package(agent: &FleetAgent, runnable_triples: &Option<Vec<String>>) -> bool {
-    runnable_triples
-        .as_ref()
-        .is_none_or(|ts| ts.iter().any(|t| t == &agent.target_triple))
+/// Whether the agent is in `pool` of `tenant`.
+fn is_in(agent: &FleetAgent, tenant: &Option<String>, pool: &str) -> bool {
+    &agent.tenant_id == tenant && cloacina_api_types::agent_pool_of(&agent.capabilities) == pool
 }
 
-/// Whether this agent can load a package of this plugin interface version
-/// (CLOACINA-T-1086). A package with no recorded version (Python, or a build
-/// from before the record) goes to each agent. A package with a version goes
-/// only to an agent that reports the same number. An agent that reports no
-/// version gets no such package.
-pub(crate) fn loads_plugin_interface(agent: &FleetAgent, package_interface: Option<u32>) -> bool {
-    package_interface.is_none_or(|v| agent.plugin_interface_version == Some(v))
-}
-
-/// The agents of `live` that can load a package of this plugin interface
-/// version ([`loads_plugin_interface`]). The selection uses these agents.
-pub(crate) fn agents_loading(
-    live: &[FleetAgent],
-    package_interface: Option<u32>,
-) -> Vec<FleetAgent> {
+/// The agents of a roster that registered `capability`.
+pub(crate) fn capable_of(live: &[FleetAgent], capability: &str) -> Vec<FleetAgent> {
     live.iter()
-        .filter(|a| loads_plugin_interface(a, package_interface))
+        .filter(|a| a.capabilities.iter().any(|c| c == capability))
         .cloned()
         .collect()
 }
@@ -527,19 +508,18 @@ pub(crate) fn plugin_interface_wait_reason(
     live: &[FleetAgent],
     task_tenant: &Option<String>,
     pool: &str,
-    package_interface: Option<u32>,
+    needs: &PackageNeeds,
 ) -> Option<String> {
-    let wanted = package_interface?;
     let here: Vec<&FleetAgent> = live
         .iter()
-        .filter(|a| {
-            &a.tenant_id == task_tenant
-                && cloacina_api_types::agent_pool_of(&a.capabilities) == pool
-        })
+        .filter(|a| is_in(a, task_tenant, pool))
         .collect();
-    if here.is_empty() || here.iter().any(|a| loads_plugin_interface(a, Some(wanted))) {
+    if here.is_empty() || here.iter().any(|a| needs.interface_met_by(a)) {
         return None;
     }
+    let mut wanted = needs.interfaces.clone();
+    wanted.sort_unstable();
+    let wanted: Vec<String> = wanted.iter().map(u32::to_string).collect();
     let mut seen: Vec<String> = here
         .iter()
         .map(|a| {
@@ -551,9 +531,10 @@ pub(crate) fn plugin_interface_wait_reason(
     seen.sort();
     seen.dedup();
     Some(format!(
-        "no agent of tenant {}, pool {pool} loads plugin interface {wanted} (agents here: {}); \
+        "no agent of tenant {}, pool {pool} loads plugin interface {} (agents here: {}); \
          upgrade the agents, or build the package again with a compiler of their release",
         task_tenant.as_deref().unwrap_or("public"),
+        wanted.join(" and "),
         seen.join(", ")
     ))
 }
@@ -619,8 +600,7 @@ pub(crate) fn interface_miss(
 
 /// Why no agent can take a task (CLOACINA-T-1148): the reason that the task
 /// row records while it waits. Call it when [`select_fleet_agent`] found no
-/// agent, with the same inputs. `live` is the full roster, before the filter
-/// of `agents_loading`. The result is the first true item of:
+/// agent, with the same inputs. The result is the first true item of:
 ///
 /// 1. `plugin_interface`: the agents of the tenant and pool load another
 ///    plugin interface version (`plugin_interface_wait_reason`).
@@ -633,43 +613,79 @@ pub(crate) fn interface_miss(
 pub fn wait_reason(
     live: &[FleetAgent],
     task_tenant: &Option<String>,
-    runnable_triples: &Option<Vec<String>>,
+    needs: &PackageNeeds,
     demand: &TaskDemand<'_>,
-    package_interface: Option<u32>,
+) -> cloacina_api_types::TaskWaitReason {
+    wait_reason_of("task", live, task_tenant, needs, demand)
+}
+
+/// Why no agent can take a job that needs `capability`, as [`wait_reason`]
+/// gives it for a task. `work` names the job in the text: `poll` or `reactor`.
+/// `live` is the full roster. When the agents of the tenant and pool do not have
+/// the capability, the code is `no_agent` and the text says so.
+pub(crate) fn job_wait_reason(
+    work: &str,
+    capability: &str,
+    live: &[FleetAgent],
+    tenant: &Option<String>,
+    needs: &PackageNeeds,
+    demand: &TaskDemand<'_>,
+) -> cloacina_api_types::TaskWaitReason {
+    use cloacina_api_types::TaskWaitReason as Why;
+    let here = |agents: &[FleetAgent]| {
+        agents
+            .iter()
+            .filter(|a| is_in(a, tenant, demand.pool))
+            .count()
+    };
+    let capable = capable_of(live, capability);
+    let all = here(live);
+    if all > 0 && here(&capable) == 0 {
+        return Why::new(
+            Why::NO_AGENT,
+            format!(
+                "none of the {all} live agent(s) of tenant {}, pool {} can run a {work}: they do \
+                 not register the capability {capability}; upgrade them",
+                tenant.as_deref().unwrap_or("public"),
+                demand.pool
+            ),
+        );
+    }
+    wait_reason_of(work, &capable, tenant, needs, demand)
+}
+
+fn wait_reason_of(
+    work: &str,
+    live: &[FleetAgent],
+    task_tenant: &Option<String>,
+    needs: &PackageNeeds,
+    demand: &TaskDemand<'_>,
 ) -> cloacina_api_types::TaskWaitReason {
     use cloacina_api_types::TaskWaitReason as Why;
     let tenant = task_tenant.as_deref().unwrap_or("public");
     let pool = demand.pool;
-    if let Some(message) = plugin_interface_wait_reason(live, task_tenant, pool, package_interface)
-    {
+    if let Some(message) = plugin_interface_wait_reason(live, task_tenant, pool, needs) {
         return Why::new(Why::PLUGIN_INTERFACE, message);
     }
     let here: Vec<&FleetAgent> = live
         .iter()
-        .filter(|a| {
-            &a.tenant_id == task_tenant
-                && cloacina_api_types::agent_pool_of(&a.capabilities) == pool
-        })
+        .filter(|a| is_in(a, task_tenant, pool))
         .collect();
     if here.is_empty() {
         return Why::new(
             Why::NO_AGENT,
             format!(
-                "no live agent of tenant {tenant}, pool {pool}; the task runs when one registers"
+                "no live agent of tenant {tenant}, pool {pool}; the {work} runs when one registers"
             ),
         );
     }
-    let runnable: Vec<&FleetAgent> = here
-        .iter()
-        .copied()
-        .filter(|a| loads_plugin_interface(a, package_interface))
-        .filter(|a| can_run_package(a, runnable_triples))
-        .collect();
+    let runnable: Vec<&FleetAgent> = here.iter().copied().filter(|a| needs.met_by(a)).collect();
     if runnable.is_empty() {
         let mut agents: Vec<&str> = here.iter().map(|a| a.target_triple.as_str()).collect();
         agents.sort();
         agents.dedup();
-        let built = runnable_triples
+        let built = needs
+            .platforms
             .as_ref()
             .map(|ts| {
                 let mut ts: Vec<&str> = ts.iter().map(String::as_str).collect();
@@ -677,7 +693,8 @@ pub fn wait_reason(
                 ts.dedup();
                 ts.join(", ")
             })
-            .unwrap_or_default();
+            .filter(|ts| !ts.is_empty())
+            .unwrap_or_else(|| "none".to_string());
         return Why::new(
             Why::PLATFORM,
             format!(
@@ -708,7 +725,7 @@ pub fn wait_reason(
         return Why::new(
             Why::TOO_LARGE,
             format!(
-                "the task requests {}, more than any agent of tenant {tenant}, pool {pool} \
+                "the {work} requests {}, more than any agent of tenant {tenant}, pool {pool} \
                  holds; lower the request or use larger agents",
                 asks.join(" and ")
             ),
@@ -717,7 +734,7 @@ pub fn wait_reason(
     Why::new(
         Why::NO_CAPACITY,
         format!(
-            "the {} agent(s) of tenant {tenant}, pool {pool} that can run the task have no \
+            "the {} agent(s) of tenant {tenant}, pool {pool} that can run the {work} have no \
              free slot or no room for its requests now",
             runnable.len()
         ),
@@ -725,7 +742,8 @@ pub fn wait_reason(
 }
 
 /// Selects a live fleet agent for a task. The agent is in the same tenant as
-/// the work and in the pool that the task names. It can run the package. It
+/// the work and in the pool that the task names. It can run the package
+/// ([`PackageNeeds::met_by`]). It
 /// has a free slot and room for the CPU and memory requests of the task.
 ///
 /// Tenant isolation (REQ-008) is here. `a.tenant_id == *task_tenant` is the
@@ -751,17 +769,13 @@ pub fn wait_reason(
 pub fn select_fleet_agent<'a>(
     live: &'a [FleetAgent],
     task_tenant: &Option<String>,
-    runnable_triples: &Option<Vec<String>>,
+    needs: &PackageNeeds,
     demand: &TaskDemand<'_>,
     load: &FleetLoad,
 ) -> Option<&'a FleetAgent> {
     let no_load = AgentLoad::default();
     live.iter()
-        .filter(|a| {
-            &a.tenant_id == task_tenant
-                && cloacina_api_types::agent_pool_of(&a.capabilities) == demand.pool
-                && can_run_package(a, runnable_triples)
-        })
+        .filter(|a| is_in(a, task_tenant, demand.pool) && needs.met_by(a))
         .filter_map(|a| {
             let agent_load = load.get(&a.agent_id).unwrap_or(&no_load);
             fits(a, agent_load, demand).then(|| {
@@ -811,14 +825,11 @@ mod tests {
         demand: TaskDemand<'_>,
         interface: Option<u32>,
     ) -> cloacina_api_types::TaskWaitReason {
-        let triples = triples.map(|ts| ts.into_iter().map(str::to_string).collect());
-        wait_reason(
-            live,
-            &Some("acme".to_string()),
-            &triples,
-            &demand,
-            interface,
-        )
+        let needs = PackageNeeds {
+            interfaces: interface.into_iter().collect(),
+            platforms: triples.map(|ts| ts.into_iter().map(str::to_string).collect()),
+        };
+        wait_reason(live, &Some("acme".to_string()), &needs, &demand)
     }
 
     #[test]
@@ -924,37 +935,44 @@ mod tests {
 
     #[test]
     fn a_package_of_one_interface_goes_only_to_agents_of_that_interface() {
-        let roster = vec![
+        let roster = [
             with_interface("old", Some(7)),
             with_interface("none", None),
             with_interface("new", Some(8)),
         ];
-        let fitting = agents_loading(&roster, Some(8));
-        let ids: Vec<&str> = fitting.iter().map(|a| a.agent_id.as_str()).collect();
-        assert_eq!(ids, ["new"]);
+        let fitting = |needs: PackageNeeds| {
+            let fitting = roster.iter().filter(|a| needs.met_by(a));
+            fitting.map(|a| a.agent_id.as_str()).collect::<Vec<_>>()
+        };
+        assert_eq!(fitting(PackageNeeds::interface(8)), ["new"]);
         // No interface recorded: every agent, as before.
-        assert_eq!(agents_loading(&roster, None).len(), 3);
+        assert_eq!(fitting(PackageNeeds::default()).len(), 3);
     }
 
     #[test]
     fn with_only_agents_of_another_interface_the_wait_reason_names_both() {
         let roster = vec![with_interface("old", Some(7)), with_interface("none", None)];
         let tenant = Some("acme".to_string());
-        assert!(agents_loading(&roster, Some(8)).is_empty());
         let reason =
-            plugin_interface_wait_reason(&roster, &tenant, "default", Some(8)).expect("reason");
+            plugin_interface_wait_reason(&roster, &tenant, "default", &PackageNeeds::interface(8))
+                .expect("reason");
         assert!(reason.contains("plugin interface 8"), "{reason}");
         assert!(reason.contains("7, none"), "{reason}");
         // An agent that fits: the interface is not the reason.
         let mut mixed = roster.clone();
         mixed.push(with_interface("new", Some(8)));
         assert_eq!(
-            plugin_interface_wait_reason(&mixed, &tenant, "default", Some(8)),
+            plugin_interface_wait_reason(&mixed, &tenant, "default", &PackageNeeds::interface(8)),
             None
         );
         // No agent of the tenant: not the interface either.
         assert_eq!(
-            plugin_interface_wait_reason(&roster, &Some("other".into()), "default", Some(8)),
+            plugin_interface_wait_reason(
+                &roster,
+                &Some("other".into()),
+                "default",
+                &PackageNeeds::interface(8)
+            ),
             None
         );
     }
@@ -971,7 +989,7 @@ mod tests {
             &[with_interface("new", Some(server))],
             &Some("acme".to_string()),
             "default",
-            Some(old),
+            &PackageNeeds::interface(old),
         )
         .expect("the interface is the reason");
         let package = DispatchPackage {
@@ -1060,7 +1078,7 @@ mod tests {
         let chosen = select_fleet_agent(
             &roster,
             &Some("public".to_string()),
-            &None,
+            &PackageNeeds::default(),
             &TaskDemand::pool("default"),
             &FleetLoad::new(),
         )
@@ -1080,7 +1098,7 @@ mod tests {
         let chosen = select_fleet_agent(
             &roster,
             &Some("acme".to_string()),
-            &None,
+            &PackageNeeds::default(),
             &TaskDemand::pool("default"),
             &FleetLoad::new(),
         )
@@ -1091,7 +1109,7 @@ mod tests {
             select_fleet_agent(
                 &roster,
                 &Some("gamma".to_string()),
-                &None,
+                &PackageNeeds::default(),
                 &TaskDemand::pool("default"),
                 &FleetLoad::new()
             )
@@ -1107,7 +1125,7 @@ mod tests {
             select_fleet_agent(
                 &roster,
                 &Some("public".to_string()),
-                &None,
+                &PackageNeeds::default(),
                 &TaskDemand::pool("default"),
                 &FleetLoad::new()
             )
@@ -1125,11 +1143,11 @@ mod tests {
         let ok = agent("ok", 2, Some("t1"));
         let roster = vec![full, wrong_arch, ok];
 
-        let triples = Some(vec!["aarch64-apple-darwin".to_string()]);
+        let needs = PackageNeeds::built_for(&["aarch64-apple-darwin"]);
         let chosen = select_fleet_agent(
             &roster,
             &Some("t1".to_string()),
-            &triples,
+            &needs,
             &TaskDemand::pool("default"),
             &FleetLoad::new(),
         )
@@ -1160,7 +1178,7 @@ mod tests {
         let chosen = select_fleet_agent(
             &roster,
             &tenant,
-            &None,
+            &PackageNeeds::default(),
             &TaskDemand::pool("default"),
             &FleetLoad::new(),
         )
@@ -1172,7 +1190,7 @@ mod tests {
             select_fleet_agent(
                 &only_big,
                 &tenant,
-                &None,
+                &PackageNeeds::default(),
                 &TaskDemand::pool("default"),
                 &FleetLoad::new()
             )
@@ -1192,7 +1210,7 @@ mod tests {
         let chosen = select_fleet_agent(
             &roster,
             &tenant,
-            &None,
+            &PackageNeeds::default(),
             &TaskDemand::pool("default"),
             &FleetLoad::new(),
         )
@@ -1202,7 +1220,7 @@ mod tests {
         let chosen = select_fleet_agent(
             &roster,
             &tenant,
-            &None,
+            &PackageNeeds::default(),
             &TaskDemand::pool("big"),
             &FleetLoad::new(),
         )
@@ -1220,7 +1238,7 @@ mod tests {
             select_fleet_agent(
                 &roster,
                 &Some("acme".to_string()),
-                &None,
+                &PackageNeeds::default(),
                 &TaskDemand::pool("big"),
                 &FleetLoad::new()
             )
@@ -1274,7 +1292,7 @@ mod tests {
         let mut chosen = Vec::new();
         for d in demands {
             let load = fleet_load(roster, &placements);
-            let agent = select_fleet_agent(roster, &acme(), &None, d, &load);
+            let agent = select_fleet_agent(roster, &acme(), &PackageNeeds::default(), d, &load);
             if let Some(a) = agent {
                 placements.push(FleetPlacement {
                     task_id: UniversalUuid::new_v4(),
@@ -1322,7 +1340,7 @@ mod tests {
             select_fleet_agent(
                 &roster,
                 &acme(),
-                &None,
+                &PackageNeeds::default(),
                 &demand("large", None, Some(1)),
                 &load
             )
@@ -1330,8 +1348,12 @@ mod tests {
         );
         // When a 2 Gi task ends, a 2 Gi task fits again; the 24 Gi one still waits.
         let load = fleet_load(&roster, &placements[..4]);
-        assert!(select_fleet_agent(&roster, &acme(), &None, &small, &load).is_some());
-        assert!(select_fleet_agent(&roster, &acme(), &None, &large, &load).is_none());
+        assert!(
+            select_fleet_agent(&roster, &acme(), &PackageNeeds::default(), &small, &load).is_some()
+        );
+        assert!(
+            select_fleet_agent(&roster, &acme(), &PackageNeeds::default(), &large, &load).is_none()
+        );
     }
 
     /// The acceptance case: a `large` task never goes to `default`, and a task
@@ -1345,14 +1367,14 @@ mod tests {
         let none = FleetLoad::new();
         let large = demand("large", Some(4), Some(24));
         assert_eq!(
-            select_fleet_agent(&roster, &acme(), &None, &large, &none)
+            select_fleet_agent(&roster, &acme(), &PackageNeeds::default(), &large, &none)
                 .unwrap()
                 .agent_id,
             "big-1"
         );
         let plain = TaskDemand::pool("default");
         assert_eq!(
-            select_fleet_agent(&roster, &acme(), &None, &plain, &none)
+            select_fleet_agent(&roster, &acme(), &PackageNeeds::default(), &plain, &none)
                 .unwrap()
                 .agent_id,
             "default-1"
@@ -1360,10 +1382,21 @@ mod tests {
         // The large agent is full: the large task waits; it does not spill
         // onto the default agent, which has room for it.
         let load = fleet_load(&roster, &[placed("big-1", Some(4), Some(24))]);
-        assert!(select_fleet_agent(&roster, &acme(), &None, &large, &load).is_none());
+        assert!(
+            select_fleet_agent(&roster, &acme(), &PackageNeeds::default(), &large, &load).is_none()
+        );
         // No agent of the pool at all: the same.
         let only_default = vec![sized_agent("default-1", "default", 64, 64, 256)];
-        assert!(select_fleet_agent(&only_default, &acme(), &None, &large, &none).is_none());
+        assert!(
+            select_fleet_agent(
+                &only_default,
+                &acme(),
+                &PackageNeeds::default(),
+                &large,
+                &none
+            )
+            .is_none()
+        );
     }
 
     /// The acceptance case: with no request, and with agents that report no
@@ -1380,17 +1413,29 @@ mod tests {
         ];
         let plain = TaskDemand::pool("default");
         assert_eq!(
-            select_fleet_agent(&roster, &acme(), &None, &plain, &FleetLoad::new())
-                .unwrap()
-                .agent_id,
+            select_fleet_agent(
+                &roster,
+                &acme(),
+                &PackageNeeds::default(),
+                &plain,
+                &FleetLoad::new()
+            )
+            .unwrap()
+            .agent_id,
             "idle"
         );
         // A request is not compared with an agent that reports no totals.
         let asks = demand("default", Some(64), Some(512));
         assert_eq!(
-            select_fleet_agent(&roster, &acme(), &None, &asks, &FleetLoad::new())
-                .unwrap()
-                .agent_id,
+            select_fleet_agent(
+                &roster,
+                &acme(),
+                &PackageNeeds::default(),
+                &asks,
+                &FleetLoad::new()
+            )
+            .unwrap()
+            .agent_id,
             "idle"
         );
         // Full at the slot count: four placed tasks fill a 4-slot agent.
@@ -1405,7 +1450,9 @@ mod tests {
                 memory_bytes: 0
             }
         );
-        assert!(select_fleet_agent(&one, &acme(), &None, &plain, &load).is_none());
+        assert!(
+            select_fleet_agent(&one, &acme(), &PackageNeeds::default(), &plain, &load).is_none()
+        );
     }
 
     /// A task with no request counts as the share of one slot of an agent that
@@ -1466,7 +1513,16 @@ mod tests {
         // reactors): nothing is placed, whatever the memory says.
         let mut full = sized_agent("a", "default", 2, 64, 256);
         full.available_capacity = 0;
-        assert!(select_fleet_agent(&[full], &acme(), &None, &tiny, &FleetLoad::new()).is_none());
+        assert!(
+            select_fleet_agent(
+                &[full],
+                &acme(),
+                &PackageNeeds::default(),
+                &tiny,
+                &FleetLoad::new()
+            )
+            .is_none()
+        );
     }
 
     /// The packing of CPU is the same as of memory.
@@ -1506,7 +1562,7 @@ mod tests {
             select_fleet_agent(
                 &roster,
                 &acme(),
-                &None,
+                &PackageNeeds::default(),
                 &demand("large", Some(1), Some(gi)),
                 &load,
             )
@@ -1531,7 +1587,7 @@ mod tests {
         let chosen = select_fleet_agent(
             &tie,
             &acme(),
-            &None,
+            &PackageNeeds::default(),
             &demand("large", Some(1), Some(2)),
             &FleetLoad::new(),
         )
@@ -1550,7 +1606,7 @@ mod tests {
         let d = demand("large", Some(1), Some(24));
         let none = FleetLoad::new();
         assert_eq!(
-            select_fleet_agent(&roster, &acme(), &None, &d, &none)
+            select_fleet_agent(&roster, &acme(), &PackageNeeds::default(), &d, &none)
                 .unwrap()
                 .agent_id,
             "sized"
@@ -1558,7 +1614,7 @@ mod tests {
         // The sized agent is full: the task goes to the one with no totals.
         let load = fleet_load(&roster, &[placed("sized", Some(1), Some(24))]);
         assert_eq!(
-            select_fleet_agent(&roster, &acme(), &None, &d, &load)
+            select_fleet_agent(&roster, &acme(), &PackageNeeds::default(), &d, &load)
                 .unwrap()
                 .agent_id,
             "by-hand"
@@ -1577,7 +1633,10 @@ mod tests {
 
         // Both replicas read the same empty load and both pick the agent.
         let before = FleetLoad::new();
-        assert!(select_fleet_agent(&roster, &acme(), &None, &large, &before).is_some());
+        assert!(
+            select_fleet_agent(&roster, &acme(), &PackageNeeds::default(), &large, &before)
+                .is_some()
+        );
         let a = placed("big-1", Some(1), Some(24));
         let b = placed("big-1", Some(1), Some(24));
 

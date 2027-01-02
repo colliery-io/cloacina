@@ -928,7 +928,9 @@ checkpoint.
 1. **Place.** A reactor that can run and has no live owner goes to a live
    agent of the tenant, in pool `default`, with a free slot and the
    capability `job:reactor`. An agent of this release registers the
-   capability on Unix. One update with a compare on the epoch sets the owner
+   capability on Unix. The agent must load the plugin interface of each
+   package of the reactor, and each package must have a build for its
+   platform. Tasks and polls have the same check. One update with a compare on the epoch sets the owner
    and raises the epoch, so of several replicas one places the reactor.
 2. **Start.** The server sends the agent a start packet: the packages that
    take part, the epoch, the last stored checkpoint and the
@@ -939,6 +941,8 @@ checkpoint.
    `{{ VAR }}` in an accumulator's config resolves in the worker, from
    `CLOACINA_VAR_<NAME>` in the agent's environment.
 4. **Stop.** A reactor whose declaration changed starts again on its agent.
+   When the agent cannot run the new version, the old version runs until an
+   agent can take the new one.
    A reactor that no loaded package declares is stopped: the server sends a
    cancel, and the agent ends the worker, acks the start and frees the slot.
 
@@ -947,11 +951,15 @@ reactor runs in the same way, and each firing starts the workflows that
 subscribe to it.
 
 A reactor needs a live agent of its tenant. With none it has no owner:
-`GET /v1/health/reactors` shows it as `unassigned`, and the events injected
+`GET /v1/health/reactors` shows it as `unassigned`, with the cause in
+`wait_reason`, and the events injected
 into its accumulators and its manual fires wait in the outbox. They run when
 an agent takes the reactor. With an actuator, the fleet loop keeps one agent
 in `default` for a tenant with a reactor that can run; with agents you start
-yourself, keep one running.
+yourself, keep one running. An agent of the wrong platform does not count.
+While the reactor waits for a platform, the autoscaler keeps one agent more,
+when the agent limit of the tenant permits it. When an agent takes the reactor,
+the idle agent goes.
 
 ### Checkpoints
 

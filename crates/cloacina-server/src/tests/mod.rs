@@ -1235,7 +1235,7 @@ async fn agent_roster_selection_and_reclaim_see_other_replicas_agents() {
     let chosen = crate::agent_registry::select_fleet_agent(
         &live_b,
         &Some(tenant.clone()),
-        &None,
+        &cloacina_server_fleet::package_needs::PackageNeeds::default(),
         &crate::agent_registry::TaskDemand::pool(cloacina_api_types::DEFAULT_AGENT_POOL),
         &crate::agent_registry::FleetLoad::new(),
     )

@@ -335,7 +335,7 @@ mod tests {
         let picked = crate::agent_registry::select_fleet_agent(
             &live,
             &tenant,
-            &None,
+            &crate::package_needs::PackageNeeds::default(),
             &crate::agent_registry::TaskDemand::pool("default"),
             &crate::agent_registry::FleetLoad::new(),
         )

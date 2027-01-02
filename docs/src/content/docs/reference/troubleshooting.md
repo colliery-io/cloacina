@@ -620,6 +620,7 @@ answer. Such a poll fires nothing. The reasons:
 - The tenant has no live agent.
 - Its agents are of a release before poll packets (they do not register
   `job:poll`).
+- No agent runs on a platform that the package has a build for.
 - Each agent is full.
 - No answer came within the time limit of the poll plus 10 seconds. The limit
   is the `poll_timeout` of the trigger, or `--fleet-poll-timeout-s`.
@@ -635,8 +636,8 @@ triggers, increase `--fleet-poll-timeout-s`.
 ### A Python polling accumulator sends nothing
 
 **Cause:** on a server without single trust, the poll function runs in the
-worker of its reactor, on an agent of the tenant. With no live agent of the
-tenant the reactor has no owner (`unassigned` in `GET /v1/health/reactors`)
+worker of its reactor, on an agent of the tenant. With no live agent of the tenant on the
+right platform the reactor has no owner (`unassigned` in `GET /v1/health/reactors`)
 and nothing polls. A poll function that returns `None` sends nothing, and the
 worker logs and drops a value that is not JSON.
 
@@ -690,15 +691,29 @@ with the name of the accumulator. Then publish a new version of the package.
 `{"state": "unassigned"}`. Injected events and manual fires have no effect.
 
 **Cause:** on a server without single trust, a reactor runs on an agent of
-its tenant. The reactor has no owner when the tenant has no live agent. It
-also has none when each agent is full (a reactor holds one slot for as long
-as it runs). And it has none when no agent registers `job:reactor` (an agent of an earlier release, or an
-agent that is not on Unix). The events and the fires wait in the outbox.
+its tenant, and no agent can take the reactor now. The `health` has the field
+`wait_reason`, with a `code` and a `message`. The log of the server has the
+message too. The events and the fires wait in the outbox.
+
+| `code` | Cause |
+|---|---|
+| `no_agent` | The tenant has no live agent in the pool `default`. Or no agent there registers `job:reactor`: it is of an earlier release, or it is not on Unix |
+| `platform` | No agent runs on a platform that each package of the reactor has a build for |
+| `plugin_interface` | No agent loads the plugin interface of the packages |
+| `no_capacity` | Each agent is full. A reactor holds one slot for as long as it runs |
+| `too_large` | The reactor requests more memory than an agent has |
+| `dispatch_retry` | The server could not read the builds, or a package has no active build |
 
 **Fix:** run an agent of the tenant, of this release, in the pool `default`,
-with a free slot. The server gives the reactor to the agent, and the events
-and the fires that waited run. With an actuator, the fleet loop keeps one
-agent for a tenant with a reactor.
+with a free slot. For `platform`, run an agent of a platform that the message
+names, or build the package for the platform of the agents. The server gives
+the reactor to the agent, and the events and the fires that waited run. With an
+actuator, the fleet loop keeps one agent for a tenant with a reactor. For
+`platform`, it keeps one agent more, when the agent limit of the tenant permits
+it. It cannot select the platform of an agent.
+
+A reactor with an owner can also have a `wait_reason`. The owner then runs the
+old version, and no agent can run the new one.
 
 ### A reactor cannot run on its agent
 

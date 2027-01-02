@@ -84,7 +84,7 @@ On a server without single trust, a reactor runs on an agent of its tenant. The 
 
 | State | Meaning |
 |-------|---------|
-| `unassigned` | The reactor has no owner agent. Its injected events and manual fires wait until an agent of the tenant takes it |
+| `unassigned` | The reactor has no owner agent. Its injected events and manual fires wait until an agent of the tenant takes it. `wait_reason` has the `code` and the `message` that say why ([A reactor is unassigned](../../../reference/troubleshooting/#a-reactor-is-unassigned)) |
 | `starting` | The reactor has an owner agent that has sent no report yet |
 | `failed` | The owner agent cannot run the reactor: its worker did not load the package, or it ended. `error` has the reason, `failures` the number of failures in a row, and `next_try_at` the time of the next try. The graphs and the accumulators of the reactor show the same health |
 | `stale` | The last report of the owner agent is older than 90 seconds. The health is `{"state": "stale", "reported_at": "<time>", "last": <the health of that report>}`. The counters and the fires are those of that report |

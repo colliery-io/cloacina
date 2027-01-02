@@ -213,6 +213,7 @@ mod tests {
                 crate::fleet_poll_dispatcher::read_poll_floor(
                     &database,
                     &tenants,
+                    None,
                     &crate::autoscaler::limit::StepLimit::default(),
                 )
                 .await
