@@ -974,7 +974,10 @@ compiler:
     - "--cargo-flags-replace=--release"
     - "--cargo-flags-replace=--lib"
     - "--cargo-flags-replace=--locked"
-  # -- Extra environment variables of the compiler container.
+  # -- Extra environment variables of the compiler container. Set
+  # `CLOACINA_BUILDER_KEY` from a Secret here to give the compiler a fixed
+  # builder key. Without it, the compiler makes a new key at each start of the
+  # pod, because its home is an emptyDir (CLOACINA-T-1779).
   extraEnv: []
   # Python packages (CLOACINA-T-1073). A package that is published with a
   # requirements.lock and no vendor/ folder gets its dependencies from the

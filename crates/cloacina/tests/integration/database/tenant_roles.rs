@@ -704,7 +704,8 @@ async fn a_catalog_and_a_build_role_stay_in_their_tenant() {
             "SELECT table_schema || '.' || table_name || ' ' || privilege_type AS name \
              FROM information_schema.role_table_grants \
              WHERE grantee = '{role}' \
-               AND (table_name LIKE 'catalog_%' OR table_name = 'workflow_registry') \
+               AND (table_name LIKE 'catalog_%' \
+                    OR table_name IN ('workflow_registry', 'signing_keys')) \
              UNION ALL \
              SELECT table_schema || '.' || table_name || ' UPDATE ' || column_name \
              FROM information_schema.role_column_grants \
@@ -746,4 +747,100 @@ async fn a_catalog_and_a_build_role_stay_in_their_tenant() {
     for tenant in &tenants {
         admin.remove_tenant(tenant, tenant).await.expect("clean up");
     }
+}
+
+/// The builder keys on a server (CLOACINA-T-1779). They are in the global
+/// table: a compiler that the server did not start writes its public key
+/// there, and the build role of the tenant reads none of them. A copy of the
+/// database, as a restore makes one, opens the keys with the same server key.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn the_builder_keys_are_global_and_a_copied_database_opens_them() {
+    use cloacina::dal::DAL;
+    use cloacina::database::GLOBAL_SCHEMA;
+    use cloacina::security::{BuilderKey, BuilderKeyStore, tenant_org_id};
+
+    let (tenant, kek) = (short_name("t1779"), [3; 32]);
+    let org = tenant_org_id(&tenant);
+    let database = OwnDatabase::named(&short_name("t1779_db"));
+    let admin = database.admin();
+    create(&admin, &tenant).await.expect("create");
+    let own = Database::new_with_schema(&database.url(), "", 1, Some(&tenant));
+    let program = async || {
+        BuilderKeyStore::of_program(&database.url(), &own)
+            .await
+            .expect("the store of a program")
+    };
+
+    // No server: the key goes to the schema of the program.
+    let held = BuilderKey::generate();
+    program()
+        .await
+        .register_compiler_key(org, &held)
+        .await
+        .expect("register with no server");
+    let in_own = BuilderKeyStore::new(DAL::new(own.clone()));
+    assert_eq!(in_own.trusted(org).await.unwrap(), [held.public_key()]);
+
+    Database::new(&database.url(), "cloacina", 1)
+        .run_migrations()
+        .await
+        .expect("the migrations of public");
+    admin
+        .split_global_schema()
+        .await
+        .expect("the global schema");
+    let server = |url: &str| {
+        let pool = Database::new(url, "cloacina", 1)
+            .with_search_path_head(GLOBAL_SCHEMA)
+            .expect("the pool of the server");
+        (BuilderKeyStore::new(DAL::new(pool.clone())), pool)
+    };
+    let (keys, pool) = server(&database.url());
+    let made = keys.ensure(org, &kek).await.expect("the server key");
+    program()
+        .await
+        .register_compiler_key(org, &held)
+        .await
+        .expect("register next to a server");
+    assert_eq!(
+        keys.trusted(org).await.unwrap(),
+        [made.public_key(), held.public_key()]
+    );
+
+    let login = admin.issue_build_password(&tenant).await.expect("password");
+    let build_url = cloacina::database::connection::inject_credentials(
+        &database.url(),
+        &login.role,
+        &login.password,
+    )
+    .expect("url");
+    for schema in [GLOBAL_SCHEMA, tenant.as_str()] {
+        let refused = PgConnection::establish(&build_url)
+            .expect("the build role logs in")
+            .batch_execute(&format!("SELECT * FROM {schema}.signing_keys"))
+            .expect_err("a build role reads the builder keys");
+        assert!(
+            refused.to_string().contains("permission denied"),
+            "{refused}"
+        );
+    }
+
+    pool.close();
+    own.close();
+    server_sql(&format!(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{}'",
+        database.name
+    ));
+    let copy_name = short_name("t1779_copy");
+    server_sql(&format!(
+        "CREATE DATABASE {copy_name} TEMPLATE {}",
+        database.name
+    ));
+    let copy = OwnDatabase { name: copy_name };
+    let (restored, pool) = server(&copy.url());
+    let opened = restored.ensure(org, &kek).await.expect("the same key");
+    assert_eq!(opened.public_key(), made.public_key());
+    assert_eq!(restored.trusted(org).await.unwrap().len(), 2);
+    pool.close();
 }

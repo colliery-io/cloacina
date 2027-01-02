@@ -26,7 +26,9 @@ use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
 use tracing::{info, warn};
 
 use crate::ServerRunConfig;
-use crate::{db_wait, placement_check, priority_authority, secrets, startup_migrations};
+use crate::{
+    builder_keys, db_wait, placement_check, priority_authority, secrets, startup_migrations,
+};
 
 /// Where the work of this server runs, from its execution mode.
 pub(crate) struct ExecutorPlan {
@@ -185,8 +187,8 @@ pub(crate) async fn wait_for_database(
 }
 
 /// Runs the migrations of `public` and of each tenant schema, and moves the
-/// global tables to their schema. With a KEK, it also rewrites the stored
-/// secrets in their bound form.
+/// global tables to their schema. With a KEK, it also checks the stored
+/// secrets and makes the builder keys.
 ///
 /// # Errors
 ///
@@ -238,6 +240,26 @@ pub(crate) async fn migrate(config: &ServerRunConfig, admin_database: &Database)
             })?;
         }
         Err(e) => info!(target: LOG_TARGET, "stored secrets not checked for the bound form: {e}"),
+    }
+    make_builder_keys(config.require_signatures, admin_database).await
+}
+
+/// Makes the builder key of each tenant that has none (CLOACINA-T-1779).
+/// Without a KEK it makes none. The log says so, as a warning when the server
+/// wants signatures.
+async fn make_builder_keys(require_signatures: bool, admin_database: &Database) -> Result<()> {
+    match cloacina::security::SecretStoreResolver::kek_from_env() {
+        Ok(kek) => builder_keys::make_at_start(admin_database, &kek)
+            .await
+            .context("the builder keys of the tenants")?,
+        Err(e) => {
+            let text = "no builder keys: the builds that this server starts are not signed";
+            if require_signatures {
+                warn!(target: LOG_TARGET, "{text}: {e}");
+            } else {
+                info!(target: LOG_TARGET, "{text}: {e}");
+            }
+        }
     }
     Ok(())
 }

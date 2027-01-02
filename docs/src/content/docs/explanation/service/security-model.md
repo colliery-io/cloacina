@@ -169,7 +169,7 @@ The first start has no key, and a key is needed to make one. So the server makes
 
 With `--require-signatures`, the server verifies the signature in each uploaded archive against the trusted keys of the tenant (and of the server-wide org, if `--verification-org-id` is set) before it registers the package. There is no soft-fail path: an upload with no signature, or signed by a key that neither list holds live, is refused.
 
-**The private key stays with the publisher.** A publisher signs on its own machine; the server holds public keys only. A breach of the server gives an attacker no key that signs packages.
+**The private key stays with the publisher.** A publisher signs on its own machine; the server holds only the public keys of publishers. A breach of the server gives an attacker no key that signs packages.
 
 **The check runs again at load.** A row in the tenant's tables is not enough: a caller that can write a tenant's schema cannot make a package load without a signature by a trusted key. The trusted keys are in the global schema, which a tenant's database role cannot reach.
 
@@ -187,6 +187,10 @@ Reach for `--require-signatures` whenever the package author is not the server o
 ### Signing keys and the trust model
 
 Packages are signed with Ed25519 keys, identified by the SHA-256 fingerprint of the public key. Keys belong to an organization; on a server a tenant's organization is derived from its name. An organization has signing keys, trusted keys (the public keys it accepts), and trust ACLs (a parent accepts what a child trusts). Verification proves the package was signed by a key the verifying organization trusts; it does not inspect what the package does. See [Package Signing](../../../how-to/service/security/package-signing/).
+
+### Builder keys
+
+The compiler signs each build with the builder key of its tenant, which is not a key of the publisher. Each tenant has its own key, because a signature does not name the tenant: with one key for all, a build that is copied to another tenant would verify. The server stores the private keys encrypted with `CLOACINA_SECRET_KEK`, bound to the tenant, in the global schema that no tenant role and no build role can reach. A build gets only the key of its own tenant. Build code runs next to the compiler and can read that key, so the key proves that a build came from the tenant's compiler, not that the package is harmless. See [Builder Keys](../../../how-to/service/security/manage-builder-keys/).
 
 ### What it doesn't protect against
 
@@ -206,7 +210,7 @@ For a Python package with a `requirements.lock` and no `vendor/`, the compiler i
 
 ### What a tenant's build can reach
 
-Build code runs as the compiler's user, in the compiler's container, so it can read the compiler's database URL through `/proc`. A build that the server starts limits what that URL opens: the tenant's build role reaches only the tenant's build tables, its password changes when a build starts and the tenant has no live build, and the role is dropped with the tenant. Such a build serves one tenant, in a Job in the tenant's namespace, with the caches of that tenant only; with the cache `volume`, the packages of one tenant share the cargo home and the cache claim, and each package has its own target folder. A compiler that the operator runs reaches what its URL is granted, and shares its directories between every package it builds. The tables, the network policy and the pod settings are in [The build role of a tenant](../../../how-to/service/running-the-compiler/#the-build-role-of-a-tenant).
+Build code runs as the compiler's user, in the compiler's container, so it can read the compiler's database URL and builder key through `/proc`. A build that the server starts limits what that URL opens: the tenant's build role reaches only the tenant's build tables, its password changes when a build starts and the tenant has no live build, and the role is dropped with the tenant. Such a build serves one tenant, in a Job in the tenant's namespace, with the caches of that tenant only; with the cache `volume`, the packages of one tenant share the cargo home and the cache claim, and each package has its own target folder. A compiler that the operator runs reaches what its URL is granted, and shares its directories between every package it builds. The tables, the network policy and the pod settings are in [The build role of a tenant](../../../how-to/service/running-the-compiler/#the-build-role-of-a-tenant).
 
 If package authors are not trusted, do not let them upload to a compiler that other tenants share, and do not give that compiler a database role that reaches other tenants.
 

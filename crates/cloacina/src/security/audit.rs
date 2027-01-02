@@ -566,8 +566,16 @@ pub(crate) mod capture {
         }
     }
 
+    /// A second subscriber that lives as long as the process. With one alone,
+    /// `tracing` asks the thread that is first at a log line whether anybody
+    /// wants it. When that is a different test with no subscriber, the line is
+    /// off for each thread, and a capture misses it.
+    static SECOND: std::sync::LazyLock<tracing::Dispatch> =
+        std::sync::LazyLock::new(|| tracing::Dispatch::new(tracing_subscriber::registry()));
+
     /// Captures the log lines of this thread until the guard drops.
     pub(crate) fn start() -> (tracing::subscriber::DefaultGuard, StringWriter) {
+        std::sync::LazyLock::force(&SECOND);
         let writer = StringWriter(Arc::new(Mutex::new(Vec::new())));
         let subscriber = tracing_subscriber::fmt()
             .with_writer(writer.clone())

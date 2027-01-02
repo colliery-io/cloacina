@@ -203,6 +203,11 @@ pub struct CompilerConfig {
     /// on a build that runs after one: the build then fetches nothing from
     /// the network. `None`: the build fetches for itself.
     pub fetched: Option<crate::sources::Handoff>,
+
+    /// The key that this compiler signs its builds with (CLOACINA-T-1779):
+    /// from `CLOACINA_BUILDER_KEY`, or the own key of a compiler that runs all
+    /// the time. `None`: the builds have no signature.
+    pub builder_key: Option<cloacina::security::BuilderKey>,
 }
 
 /// The variables that a build with sccache passes from the compiler
@@ -374,6 +379,7 @@ mod tests {
             describe_program: None,
             sccache_env: Vec::new(),
             fetched: None,
+            builder_key: None,
         };
         let after = config.with_handoff(handoff.clone());
         assert_eq!(

@@ -54,7 +54,7 @@ These variables of the server have no flag.
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `CLOACINA_SECRET_KEK` | The key-encryption key (KEK) of the [tenant secrets](../../explanation/service/secrets/) store: base64 or hex of **exactly 32 bytes** (AES-256). It wraps the data key of each tenant. Keep it stable and keep a backup: without it, the server cannot read the secrets, and a new value makes them unreadable. With no valid value, the secret routes answer `503` and a task that asks for a secret fails. Make one with `openssl rand -base64 32` or `openssl rand -hex 32`. | None (secrets off) |
+| `CLOACINA_SECRET_KEK` | The key-encryption key (KEK) of the [tenant secrets](../../explanation/service/secrets/) store: base64 or hex of **exactly 32 bytes** (AES-256). It wraps the data key of each tenant, and encrypts the [builder keys](../../how-to/service/security/manage-builder-keys/). Keep it stable and keep a backup: without it, the server cannot read the secrets, and a new value makes them unreadable. With no valid value, the secret routes answer `503` and a task that asks for a secret fails. Make one with `openssl rand -base64 32` or `openssl rand -hex 32`. | None (secrets off, no builder keys) |
 | `CLOACINA_WORKFLOW_SECRETS_DIR` | The folder where an agent, or a single-trust server, reads the files of each [workflow secret](../../how-to/workflows/use-secrets/): one subfolder for each secret, one file for each key. The Kubernetes actuator mounts the Secrets at the default, so set it only for an agent that you run by hand. | `/var/run/cloacina/workflow-secrets` |
 | `CLOACINA_ALERT_WEBHOOK_SECRET` | Shared secret that signs each alert request (`X-Cloacina-Signature`, HMAC-SHA256). The server never logs it, or the URL of the webhook. See [Alert on a Failed Run](../../how-to/service/alert-on-a-failed-run/). | None |
 | `CLOACINA_ADVERTISED_ADDRESS` | The address of this server replica that it publishes when it claims a reactor. Another replica then sends the input of that reactor to this one. The Helm chart sets it when `reactorAffinity.enabled` is on. Not set: the replica publishes no address, and the input goes through the delivery outbox. | None |
@@ -324,6 +324,15 @@ for the concepts, and the [Tenant agent fleet](../http-api/#tenant-agent-fleet)
 API for the limit and provision routes of each tenant.
 
 ---
+
+## Compiler
+
+This variable of `cloacina-compiler` has no flag. The other variables are on
+[Compiler Flags](../compiler-flags/).
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `CLOACINA_BUILDER_KEY` | The [builder key](../../how-to/service/security/manage-builder-keys/) that signs the builds: the base64 of 32 bytes. Make one with `openssl rand -base64 32`. The server sets it for the builds that it starts. The compiler does not start with a value that is not a key. The error does not show the value. | The key in the home folder, which the compiler makes at its first start |
 
 ## Workflows and Python
 

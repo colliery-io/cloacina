@@ -714,6 +714,7 @@ mod through_the_compiler {
             describe_program: Some(compiler_bin()),
             sccache_env: Vec::new(),
             fetched: None,
+            builder_key: None,
         }
     }
 
@@ -906,6 +907,7 @@ static T1074_MARK: extern "C" fn() = {{
                 "postgres://user:secret@db.example.invalid/app",
             ),
             ("CLOACINA_SECRET_KEK", "kek"),
+            ("CLOACINA_BUILDER_KEY", "builder"),
             ("CLOACINA_BOOTSTRAP_KEY", "bootstrap"),
             ("CLOACINA_T_1074_MARKER", "parent-only"),
         ];

@@ -15,6 +15,7 @@ For more information, see these pages:
 - For the **trust model, and why signatures are optional**, see [Security Model](../../../../explanation/service/security-model/#signing-keys-and-the-trust-model).
 - For the **library API** (sign and verify packages from Rust code, the signature format, the error variants), see [Package Signing API Reference](../../../../reference/package-signing-api/).
 - To **make the server refuse an upload with no signature**, see [Require signed packages](../../require-signed-packages/).
+- For the **key that signs the builds of a tenant**, see [Builder Keys](../manage-builder-keys/).
 
 ## Development needs no keys
 

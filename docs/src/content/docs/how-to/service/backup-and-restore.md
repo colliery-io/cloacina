@@ -15,7 +15,8 @@ restore before you trust a backup. Some secrets are not in the database: the
 bootstrap key file (`bootstrap-key` in the server's home folder) and the key
 encryption key in `CLOACINA_SECRET_KEK`. Keep a copy of each in your secret
 store. Without the same `CLOACINA_SECRET_KEK`, the server cannot read the
-stored secrets of a restored database.
+stored secrets of a restored database, and it makes new
+[builder keys](../security/manage-builder-keys/#restore-a-database).
 :::
 
 ## PostgreSQL

@@ -15,7 +15,7 @@ The release gate compares these flags and their environment variables with the l
 
 HTTP API server for Cloacina task orchestration engine.
 
-Commands: [`emit-openapi`](#cloacina-server-emit-openapi), [`check-tenants-file`](#cloacina-server-check-tenants-file).
+Commands: [`emit-openapi`](#cloacina-server-emit-openapi), [`check-tenants-file`](#cloacina-server-check-tenants-file), [`builder-key`](#cloacina-server-builder-key).
 
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|
@@ -84,6 +84,37 @@ Check a tenants file and exit: 0 when it is valid, 1 with every error when it is
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|
 | <a id="cloacina-server-check-tenants-file-path"></a>`<PATH>` | — | — | The tenants file (YAML, `kind: Tenants`).<br><br>Required. |
+
+## cloacina-server builder-key
+
+List, change or revoke the builder keys of a tenant, and exit. The compiler signs the builds of the tenant with them. The command needs the database URL of the server.
+
+Commands: [`list`](#cloacina-server-builder-key-list), [`rotate`](#cloacina-server-builder-key-rotate), [`revoke`](#cloacina-server-builder-key-revoke).
+
+## cloacina-server builder-key list
+
+Print each builder key of a tenant: the id, the kind, the state, the time and the fingerprint. It prints no private key.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacina-server-builder-key-list--tenant"></a>`--tenant <TENANT>` | — | — | The name of the tenant.<br><br>Required. |
+
+## cloacina-server builder-key rotate
+
+Make a new builder key for a tenant. The next build signs with it. The old key stays trusted, so the packages that have a build keep running. Needs the `CLOACINA_SECRET_KEK` of the server.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacina-server-builder-key-rotate--tenant"></a>`--tenant <TENANT>` | — | — | The name of the tenant.<br><br>Required. |
+
+## cloacina-server builder-key revoke
+
+Stop the trust in an old builder key or in the key of a compiler. The builds that it signed do not verify any more. The command refuses the current key: change that one first.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacina-server-builder-key-revoke--tenant"></a>`--tenant <TENANT>` | — | — | The name of the tenant.<br><br>Required. |
+| <a id="cloacina-server-builder-key-revoke--key-id"></a>`--key-id <KEY_ID>` | — | — | The id of the key, from `builder-key list`.<br><br>Required. |
 
 ## Environment variables with no flag
 
