@@ -48,10 +48,13 @@ restart must be sent again. In a packaged graph every host-side accumulator is a
 [Packages and the FFI boundary](../packaging/)).
 
 **Stream.** Subscribes to a topic on a broker and reads messages in order. The
-broker offset is what resumes the stream after a restart: no boundary is lost
-while the broker keeps the data. With `state = T`, the function gets a
-`&mut T` that it can update on each event. That state is not saved; it starts again
-from its initial value after a restart.
+broker offset is what resumes the stream after a restart. The source commits the
+offset of a message only when the stored state of the reactor has the message. So
+a kill loses no message while the broker keeps the data, and a message can come
+two times. This needs a state store: without one, the source commits a message
+when the reactor takes it. With `state = T`, the function gets a `&mut T` that it
+can update on each event. That state is saved after each event and loaded at
+start. After a kill, it can count a message two times.
 
 **Polling.** Runs a function on a timer. The function returns `Option<T>`:
 `None` means nothing changed and sends no boundary. The interval is the latency floor: with `5s`, a change can take

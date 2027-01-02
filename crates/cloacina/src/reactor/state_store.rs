@@ -137,10 +137,12 @@ pub trait StateStore: Send + Sync + 'static {
     }
 
     /// An accumulator has taken `taken` events of its stream source all the
-    /// way (CLOACINA-T-1323). `ack` tells the source what the host stored. A
-    /// database store has saved the boundary of the event by now, so it tells
-    /// the source at once. The store of a graph runner keeps the count until
-    /// the server stores a checkpoint that covers it.
+    /// way (CLOACINA-T-1323). `ack` tells the source what the host stored.
+    ///
+    /// With a database store, the accumulator calls this when the stored state
+    /// of the reactor has the boundaries of the events (CLOACINA-T-1794). So
+    /// the store tells the source at once. The store of a graph runner keeps
+    /// the count until the server stores a checkpoint that covers it.
     fn source_event_consumed(
         &self,
         graph: &str,
@@ -160,8 +162,8 @@ pub trait StateStore: Send + Sync + 'static {
     /// Whether the host stores what an accumulator took only at a later
     /// checkpoint (CLOACINA-T-1381). The store of a graph runner says yes. An
     /// event is safe when the server stores a checkpoint that covers it. A
-    /// database store says no: it saves the event when the accumulator takes
-    /// it. The host refuses a stream source that commits by itself
+    /// database store says no: the reactor writes its state to it for the
+    /// events that it takes. The host refuses a stream source that commits by itself
     /// (`commit = "auto"`) with a store that says yes.
     fn stores_at_a_checkpoint(&self) -> bool {
         false

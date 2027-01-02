@@ -739,7 +739,7 @@ async fn stop(rig: &Rig, handle: tokio::task::JoinHandle<()>) {
 /// A store that records each state write and each firing row. Its state
 /// writes fail while `fail` is on.
 #[derive(Default)]
-struct RecordingStore {
+pub(crate) struct RecordingStore {
     fail: AtomicBool,
     saves: std::sync::Mutex<Vec<crate::reactor::state_store::ReactorStateRow>>,
     firings: std::sync::Mutex<Vec<(String, String)>>,
@@ -1079,6 +1079,42 @@ async fn a_persist_barrier_stores_the_state_and_answers_its_waiter() {
         VecDeque::from(vec![(SourceName::new("a"), vec![4])])
     );
     assert!(runs.lock().unwrap().is_empty());
+    stop(&rig, handle).await;
+}
+
+/// CLOACINA-T-1794: one state write answers each barrier that is in the
+/// channel.
+#[tokio::test]
+async fn one_state_write_answers_the_barriers_in_the_channel() {
+    let store = Arc::new(RecordingStore::default());
+    let (graph, _runs) = byte_graph();
+    let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Sequential);
+    let reactor = reactor
+        .with_graph_name("g".to_string())
+        .with_state_store(store_handle(&store));
+    let handle_r = reactor.handle();
+    handle_r.pause();
+    let mut waiters = Vec::new();
+    for value in [1, 2, 3] {
+        let (answer, waiter) = tokio::sync::oneshot::channel();
+        handle_r.barriers.lock().unwrap().push_back(answer);
+        waiters.push(waiter);
+        for message in [
+            (SourceName::new("a"), vec![value]),
+            (SourceName::new(PERSIST_BARRIER_SOURCE), Vec::new()),
+        ] {
+            rig.acc_tx.send(message).await.unwrap();
+        }
+    }
+    let handle = tokio::spawn(reactor.run());
+    for waiter in waiters {
+        tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+            .await
+            .expect("each waiter gets an answer")
+            .unwrap();
+    }
+    assert_eq!(store.save_count(), 1);
+    assert_eq!(store.last_save().1.expect("the queue is stored").len(), 3);
     stop(&rig, handle).await;
 }
 

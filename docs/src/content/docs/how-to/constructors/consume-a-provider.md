@@ -284,10 +284,20 @@ The server opens no provider. With `--single-trust` and in embedded use,
 providers load in the process itself.
 
 A stream source that commits a position (the Kafka provider) commits only
-what the host has stored. On an agent, that is what a checkpoint stored on the server
-covers. After a restart or a failover the source reads again from the last
-commit, so delivery is at least once. Make the graph safe to run twice on
-one message.
+what the host has stored:
+
+- On an agent, that is what a checkpoint stored on the server covers.
+- With `--single-trust` and in embedded use, that is what the stored state of the
+  reactor in the database has.
+- An embedded runner with no state store stores nothing. The source commits a
+  message when the reactor takes it, and a stop of the process can lose it.
+
+After a restart or a failover the source reads again from the last
+commit, so delivery is at least once. A rebalance of the consumer group does the
+same: the new owner of a partition reads each message with no commit.
+Make the graph safe to run two times on one message.
+
+A message whose run failed does not run again after a restart.
 
 ## Embedded (no server)
 
