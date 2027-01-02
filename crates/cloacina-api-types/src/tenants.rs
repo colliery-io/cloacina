@@ -105,6 +105,28 @@ pub struct TenantSettingsInfo {
     pub refuse_dirty_packages: bool,
 }
 
+/// The priority limit of a tenant: `GET`, `PUT` and
+/// `DELETE /tenants/{tenant_id}/limits/priority` (CLOACINA-T-1813).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TenantPriorityLimitInfo {
+    /// The tenant of the limit.
+    pub tenant_id: String,
+    /// The best priority that the work of the tenant can have, 0 to 10. 0 is
+    /// the best priority, so 0 is no limit.
+    pub max_priority: u8,
+}
+
+/// Request body for `PUT /tenants/{tenant_id}/limits/priority`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SetTenantPriorityLimitRequest {
+    /// The best priority that the work of the tenant can have, 0 to 10. 0 is
+    /// no limit.
+    pub max_priority: u8,
+}
+
 /// Request body for `PATCH /tenants/{tenant_id}/settings`. A field that the
 /// request does not give keeps its value.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

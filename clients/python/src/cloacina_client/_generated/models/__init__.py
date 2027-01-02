@@ -163,6 +163,7 @@ from .secret_deleted_response import SecretDeletedResponse
 from .secret_metadata_response import SecretMetadataResponse
 from .set_agent_limit_request import SetAgentLimitRequest
 from .set_package_source_request import SetPackageSourceRequest
+from .set_tenant_priority_limit_request import SetTenantPriorityLimitRequest
 from .stored_context import StoredContext
 from .task_attempt_error_detail import TaskAttemptErrorDetail
 from .task_attempt_output_detail import TaskAttemptOutputDetail
@@ -203,6 +204,7 @@ from .tenant_list_response_workflow_version_summary import (
 from .tenant_list_response_workflow_version_summary_items_item import (
     TenantListResponseWorkflowVersionSummaryItemsItem,
 )
+from .tenant_priority_limit_info import TenantPriorityLimitInfo
 from .tenant_removed_response import TenantRemovedResponse
 from .tenant_settings_info import TenantSettingsInfo
 from .tenant_summary import TenantSummary
@@ -376,6 +378,7 @@ __all__ = (
     "SecretMetadataResponse",
     "SetAgentLimitRequest",
     "SetPackageSourceRequest",
+    "SetTenantPriorityLimitRequest",
     "StoredContext",
     "TaskAttemptErrorDetail",
     "TaskAttemptOutputDetail",
@@ -398,6 +401,7 @@ __all__ = (
     "TenantListResponseWorkflowSummaryItemsItem",
     "TenantListResponseWorkflowVersionSummary",
     "TenantListResponseWorkflowVersionSummaryItemsItem",
+    "TenantPriorityLimitInfo",
     "TenantRemovedResponse",
     "TenantSettingsInfo",
     "TenantSummary",

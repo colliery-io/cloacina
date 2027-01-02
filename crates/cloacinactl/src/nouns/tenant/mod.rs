@@ -64,6 +64,12 @@ enum TenantVerb {
         #[command(subcommand)]
         verb: SettingsVerb,
     },
+    /// The priority limit of a tenant: the best priority that its work can
+    /// have. A platform admin sets it. Each member of the tenant can read it.
+    PriorityLimit {
+        #[command(subcommand)]
+        verb: PriorityLimitVerb,
+    },
     /// The package sources of a tenant: the private git hosts, cargo
     /// registries and Python index its builds fetch from (CLOACINA-T-1483).
     /// A tenant admin of the tenant, or a platform admin, sets them.
@@ -231,6 +237,27 @@ enum SettingsVerb {
         #[arg(long, value_name = "BOOL")]
         refuse_dirty_packages: Option<bool>,
     },
+}
+
+#[derive(Subcommand)]
+enum PriorityLimitVerb {
+    /// Show the priority limit of a tenant. 0 is no limit.
+    Get { tenant: String },
+    /// Set the best priority that the work of a tenant can have. A run that
+    /// asks for a better priority runs at the limit.
+    Set {
+        tenant: String,
+        /// The limit, from 0 (the best priority, no limit) to 10 (the worst).
+        #[arg(value_parser = clap::value_parser!(u8).range(0..=10))]
+        limit: u8,
+    },
+    /// Remove the priority limit of a tenant.
+    Clear { tenant: String },
+}
+
+/// The path of the priority limit of `tenant`.
+fn priority_limit_path(tenant: &str) -> String {
+    format!("/v1/tenants/{tenant}/limits/priority")
 }
 
 /// The path of the settings of `tenant`.
@@ -586,6 +613,26 @@ impl TenantCmd {
                     render::object(&resp, output)
                 }
             },
+            TenantVerb::PriorityLimit { verb } => match verb {
+                PriorityLimitVerb::Get { tenant } => {
+                    let body: serde_json::Value = client.get(&priority_limit_path(&tenant)).await?;
+                    render::object(&body, output)
+                }
+                PriorityLimitVerb::Set { tenant, limit } => {
+                    let resp: serde_json::Value = client
+                        .put(
+                            &priority_limit_path(&tenant),
+                            &serde_json::json!({ "max_priority": limit }),
+                        )
+                        .await?;
+                    render::object(&resp, output)
+                }
+                PriorityLimitVerb::Clear { tenant } => {
+                    client.delete(&priority_limit_path(&tenant)).await?;
+                    println!("removed the priority limit of tenant {tenant}");
+                    Ok(())
+                }
+            },
             TenantVerb::PackageSource { verb } => match verb {
                 PackageSourceVerb::List { tenant } => {
                     let body: serde_json::Value = client.get(&sources_path(&tenant, None)).await?;
@@ -658,6 +705,34 @@ mod tests {
             TenantVerb::Settings { verb } => verb,
             _ => panic!("not a settings verb"),
         }
+    }
+
+    /// CLOACINA-T-1813: the verbs of `tenant priority-limit`, and the scale of
+    /// the limit.
+    #[test]
+    fn priority_limit_verbs_take_a_tenant_and_a_limit_of_the_scale() {
+        use clap::Parser;
+        let parse = |args: &[&str]| {
+            TestCli::try_parse_from(["tenant", "priority-limit"].iter().chain(args).copied())
+        };
+        for limit in ["0", "10"] {
+            match parse(&["set", "acme", limit]).expect("parse").tenant.verb {
+                TenantVerb::PriorityLimit {
+                    verb: PriorityLimitVerb::Set { tenant, limit: got },
+                } => {
+                    assert_eq!(got.to_string(), limit);
+                    assert_eq!(
+                        priority_limit_path(&tenant),
+                        "/v1/tenants/acme/limits/priority"
+                    );
+                }
+                _ => panic!("not set"),
+            }
+        }
+        assert!(parse(&["set", "acme", "11"]).is_err());
+        assert!(parse(&["set", "acme"]).is_err());
+        assert!(parse(&["clear", "acme"]).is_ok());
+        assert!(parse(&["get", "acme"]).is_ok());
     }
 
     /// CLOACINA-T-1372: `tenant settings get` reads the settings route, and

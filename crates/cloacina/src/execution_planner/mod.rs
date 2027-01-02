@@ -775,6 +775,9 @@ impl TaskScheduler {
     ///   published before CLOACINA-T-1123) stays under
     ///   [`PriorityAuthority::declared_limit`].
     ///
+    /// The limit of the tenant ([`PriorityAuthority::tenant_limit`]) holds each of
+    /// them. The stricter limit applies.
+    ///
     /// With no authority (the embedded use), this applies no limit and tracks
     /// nothing.
     async fn resolve_run_priority(
@@ -815,6 +818,12 @@ impl TaskScheduler {
             Some(row) => authority.limit_of(&row.setter()).await,
             None => authority.declared_limit(workflow_name).await,
         };
+        let tenant_limit = authority.tenant_limit().await;
+        let declared_limit = priority::stricter(declared_limit, tenant_limit);
+        let run = RunPriority {
+            limit: priority::stricter(run.limit, tenant_limit),
+            ..run
+        };
 
         // A schedule created with a priority.
         if let Some(schedule) = run.schedule {
@@ -822,7 +831,8 @@ impl TaskScheduler {
             if let Some(row) = read(grants.get(KIND_SCHEDULE, &target).await)
                 && let Some(asked) = row.asked()
             {
-                let limit = authority.limit_of(&row.setter()).await;
+                let limit =
+                    priority::stricter(authority.limit_of(&row.setter()).await, tenant_limit);
                 return ResolvedPriority {
                     grant: priority::grant_under(asked, limit),
                     declared_limit,

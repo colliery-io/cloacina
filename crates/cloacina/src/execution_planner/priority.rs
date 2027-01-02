@@ -26,7 +26,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use cloacina_api_types::{
-    DEFAULT_PRIORITY, PriorityGrant, aged_priority, aging_steps, clamp_priority,
+    DEFAULT_PRIORITY, HIGHEST_PRIORITY, PriorityGrant, aged_priority, aging_steps, clamp_priority,
 };
 
 use crate::models::task_execution::TaskExecution;
@@ -112,6 +112,13 @@ pub trait PriorityAuthority: Send + Sync {
         None
     }
 
+    /// The best priority that the work of the tenant can have now
+    /// (CLOACINA-T-1813). It holds each execution: one that a caller starts, one
+    /// of a schedule, and what a package declares. 0 is no limit.
+    async fn tenant_limit(&self) -> u8 {
+        HIGHEST_PRIORITY
+    }
+
     /// The priority of the executions of a package or a schedule changed
     /// (CLOACINA-T-1123). The start of the execution that changed the stored value
     /// calls it once for each change, on any replica.
@@ -124,6 +131,12 @@ pub(crate) fn grant_under(asked: u8, limit: Option<u8>) -> PriorityGrant {
         Some(limit) => PriorityGrant::held_to(asked, Some(limit)),
         None => PriorityGrant::unlimited(asked),
     }
+}
+
+/// The stricter of the limit of a principal and the limit of the tenant
+/// (CLOACINA-T-1813).
+pub(crate) fn stricter(limit: Option<u8>, tenant_limit: u8) -> Option<u8> {
+    Some(limit.unwrap_or(HIGHEST_PRIORITY).max(tenant_limit))
 }
 
 /// The workflow priority of an execution. It is what the execution asks for,

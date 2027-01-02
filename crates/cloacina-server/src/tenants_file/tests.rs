@@ -54,6 +54,17 @@ fn file(tenants: &str) -> String {
     format!("apiVersion: cloacina.io/v1\nkind: Tenants\ntenants:\n{tenants}")
 }
 
+/// CLOACINA-T-1813: the priority limit of a tenant is 0 to 10.
+#[test]
+fn a_priority_limit_outside_the_scale_is_an_error() {
+    for limit in [0, 10] {
+        let text = file(&format!("  - name: a\n    max_priority: {limit}\n"));
+        check(&text).unwrap_or_else(|e| panic!("{limit}: {e:?}"));
+    }
+    let errors = errors_of(&file("  - name: a\n    max_priority: 11\n"));
+    assert_error(&errors, "tenants[0]", "max_priority: 11 is not a priority");
+}
+
 #[test]
 fn a_valid_two_tenant_file_parses() {
     let parsed = check(VALID).expect("valid");
@@ -66,6 +77,7 @@ fn a_valid_two_tenant_file_parses() {
     assert_eq!(payments.name, "payments");
     assert_eq!(payments.max_agents, Some(6));
     assert_eq!(payments.refuse_dirty_packages, Some(true));
+    assert_eq!(payments.max_priority, Some(3));
     assert_eq!(
         payments.pools.keys().collect::<Vec<_>>(),
         vec!["default", "etl"]
@@ -86,6 +98,7 @@ fn a_valid_two_tenant_file_parses() {
     let analytics = &parsed.tenants[1];
     assert_eq!(analytics.name, "analytics");
     assert_eq!(analytics.max_agents, None);
+    assert_eq!(analytics.max_priority, None);
     assert_eq!(
         analytics.pools.get("default"),
         Some(&AgentPoolSettings::default())

@@ -154,7 +154,8 @@ async fn a_first_apply_makes_tenants_and_pools_and_a_second_changes_nothing() {
     let a = tenant(&cleanup, "first_a");
     let b = tenant(&cleanup, "first_b");
     let text = file(&format!(
-        "  - name: {a}\n    max_agents: 3\n    refuse_dirty_packages: true\n    pools:\n      \
+        "  - name: {a}\n    max_agents: 3\n    refuse_dirty_packages: true\n    \
+         max_priority: 4\n    pools:\n      \
          default:\n        max_concurrency: 2\n        cpu_limit: 2\n      etl:\n        \
          max_agents: 1\n        memory_limit: 2Gi\n  - name: {b}\n"
     ));
@@ -175,13 +176,11 @@ async fn a_first_apply_makes_tenants_and_pools_and_a_second_changes_nothing() {
         Some(3)
     );
     assert_eq!(d.agent_limits().get_tenant_limit(&b).await.unwrap(), None);
-    assert!(
-        d.tenant_settings()
-            .get(&a)
-            .await
-            .unwrap()
-            .refuse_dirty_packages
-    );
+    let settings = d.tenant_settings().get(&a).await.unwrap();
+    assert!(settings.refuse_dirty_packages);
+    assert_eq!(settings.max_priority, 4);
+    let settings = d.tenant_settings().get(&b).await.unwrap();
+    assert_eq!(settings.max_priority, 0);
     assert_eq!(
         pool_settings(&state, &a, "default").await,
         Some(serde_json::json!({ "max_concurrency": 2, "cpu_limit": "2" }))

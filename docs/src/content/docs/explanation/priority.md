@@ -52,6 +52,20 @@ Each of their runs gets it, held to the limit of the schedule's creator as
 that limit is when the run starts. With no priority, the runs get the
 declared one. A backfill retry keeps the priority of the backfill it retries.
 
+## The limit of a tenant
+
+Each tenant has one limit: the best priority that its work can have. A
+platform admin sets it ([API](../../reference/http-api/#the-priority-limit-of-a-tenant),
+`cloacinactl tenant priority-limit`, or `max_priority` in the
+[tenants file](../../reference/tenants-file/#tenant)), and each member of the
+tenant can read it. The default is 0, which is no limit.
+
+The limit holds all the work of the tenant at the start of each run: a run
+that a person starts, a run of a schedule, and the priorities that a package
+declares for its workflow and its tasks. With the limit 4, a run that asks for
+2 runs at 4, and a run that asks for 7 runs at 7. The limit of the person
+below applies too, and the stricter of the two wins.
+
 ## Who may set which priority
 
 A principal has a limit: the highest priority it may set. By default
@@ -69,7 +83,7 @@ the key set a priority for.
 
 ### Held, not refused
 
-A run that asks for a priority above its limit is not refused. It runs at
+A run that asks for a priority above a limit is not refused. It runs at
 the limit, and the answer (`priority_notice`), the server log, the audit
 event and `cloacina_priority_held_total` say so.
 

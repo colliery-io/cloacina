@@ -347,11 +347,80 @@ async fn a_declared_priority_is_held_to_the_publishers_limit_as_it_is_when_the_r
     assert_eq!((grant.asked, grant.given), (2, 7));
 }
 
+/// CLOACINA-T-1813: the tenant has a limit. It holds a caller that can set each
+/// priority, and a schedule that asks for one. It also holds what a workflow
+/// and a task declare. A worse priority stays as asked.
+#[tokio::test]
+async fn each_run_of_a_tenant_is_held_to_the_limit_of_the_tenant() {
+    use crate::dal::unified::priority_grants::KIND_SCHEDULE;
+
+    let tenant = Tenant::new().await;
+    let authority = Arc::new(ByPrincipal::default());
+    authority.set("key:sam", 0);
+    authority
+        .tenant_limit
+        .store(4, std::sync::atomic::Ordering::SeqCst);
+    tenant.scheduler.set_priority_authority(authority.clone());
+
+    // A caller with no limit of its own.
+    let (_, grant) = tenant
+        .run_as("asked", None, None, RunPriority::asked_by(1, Some(0)))
+        .await;
+    assert_eq!((grant.asked, grant.given), (1, 4));
+
+    // A package whose publisher can set 0. The task declares 1.
+    let sam = crate::dal::unified::priority_grants::PrioritySetter {
+        by: "key:sam".to_string(),
+        role: "admin".to_string(),
+    };
+    let grants = DAL::new(tenant.database.clone());
+    let schedule = Uuid::new_v4();
+    grants
+        .priority_grants()
+        .record(KIND_SCHEDULE, &schedule.to_string(), &sam, Some(2))
+        .await
+        .unwrap();
+    let (_, grant) = tenant
+        .run_as("declared", Some(2), Some(1), RunPriority::default())
+        .await;
+    assert_eq!((grant.asked, grant.given), (2, 5), "the package limit is 5");
+    let grant = tenant
+        .start("declared", RunPriority::fired_by(schedule))
+        .await;
+    assert_eq!((grant.asked, grant.given), (2, 4), "the schedule");
+    assert_eq!(authority.changes(), [("schedule".to_string(), 2, 4)]);
+
+    // The same priority again is no change, so the planner reports nothing.
+    tenant
+        .start("declared", RunPriority::fired_by(schedule))
+        .await;
+    assert_eq!(authority.changes().len(), 1);
+
+    // The limit changes. The next run is under the new one, and so are its tasks.
+    authority
+        .tenant_limit
+        .store(7, std::sync::atomic::Ordering::SeqCst);
+    let (_, grant) = tenant
+        .run_as("later", Some(2), Some(1), RunPriority::default())
+        .await;
+    assert_eq!((grant.asked, grant.given), (2, 7));
+    let row = tenant.task_row("later").await;
+    assert_eq!((row.workflow_priority, row.task_priority), (7, 7));
+
+    // A priority that is worse than the limit stays.
+    let grant = tenant
+        .start("later", RunPriority::asked_by(9, Some(0)))
+        .await;
+    assert_eq!((grant.asked, grant.given), (9, 9));
+}
+
 /// The limit of each principal, by `set_by`, as a server reads it at the
 /// start of an execution. Also, the changes that the planner reports to it.
 #[derive(Default)]
 struct ByPrincipal {
     limits: Mutex<std::collections::HashMap<String, u8>>,
+    /// The limit of the tenant. 0 is no limit.
+    tenant_limit: std::sync::atomic::AtomicU8,
     changes: Mutex<Vec<super::PriorityChange>>,
 }
 
@@ -379,6 +448,9 @@ impl PriorityAuthority for ByPrincipal {
         setter: &crate::dal::unified::priority_grants::PrioritySetter,
     ) -> Option<u8> {
         self.limits.lock().unwrap().get(&setter.by).copied()
+    }
+    async fn tenant_limit(&self) -> u8 {
+        self.tenant_limit.load(std::sync::atomic::Ordering::SeqCst)
     }
     async fn given_changed(&self, change: &super::PriorityChange) {
         self.changes.lock().unwrap().push(change.clone());

@@ -1312,6 +1312,7 @@ mod postgres_schema {
         tenant_settings (tenant_id) {
             tenant_id -> Text,
             refuse_dirty_packages -> Bool,
+            max_priority -> Int2,
             updated_at -> Timestamptz,
         }
     }

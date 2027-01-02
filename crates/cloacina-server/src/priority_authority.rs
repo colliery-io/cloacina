@@ -35,14 +35,19 @@
 //!
 //! A package with no record of its publisher (published before
 //! CLOACINA-T-1123) gets the limit of the default of `write`.
+//!
+//! The tenant has a limit too (CLOACINA-T-1813): the best priority that its
+//! work can have. A platform admin sets it. It holds each run of the tenant,
+//! also one that a caller starts. The stricter of the two limits applies.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use cloacina::dal::unified::priority_grants::PrioritySetter;
 use cloacina::execution_planner::{PriorityAuthority, PriorityChange};
-use cloacina_api_types::{LOWEST_PRIORITY, PriorityGrant};
+use cloacina_api_types::{HIGHEST_PRIORITY, LOWEST_PRIORITY, PriorityGrant};
 use tracing::warn;
 
 use crate::routes::authz::{LimitKind, Role};
@@ -68,6 +73,9 @@ pub struct PublisherLimit {
     /// has no record of its publisher. The process writes the log line only when
     /// the given priority changes, not for each run.
     last_given: Mutex<HashMap<String, PriorityGrant>>,
+    /// The limit of the tenant, as this process last read it. A run start uses
+    /// it when a read fails.
+    last_tenant_limit: AtomicU8,
 }
 
 impl PublisherLimit {
@@ -77,6 +85,7 @@ impl PublisherLimit {
             tenant: tenant.into(),
             lookup: None,
             last_given: Mutex::new(HashMap::new()),
+            last_tenant_limit: AtomicU8::new(HIGHEST_PRIORITY),
         }
     }
 
@@ -93,6 +102,44 @@ impl PublisherLimit {
         let mut last = self.last_given.lock().unwrap_or_else(|e| e.into_inner());
         last.insert(workflow_name.to_string(), grant) != Some(grant)
     }
+}
+
+/// The best priority that the work of `tenant` can have (CLOACINA-T-1813). 0 is
+/// no limit.
+///
+/// # Errors
+///
+/// Returns the error of the read of the tenant settings.
+pub async fn tenant_limit(
+    admin: &cloacina::Database,
+    tenant: &str,
+) -> Result<u8, cloacina::error::ValidationError> {
+    cloacina::dal::DAL::new(admin.clone())
+        .tenant_settings()
+        .get(tenant)
+        .await
+        .map(|s| s.max_priority)
+}
+
+/// [`tenant_limit`] for an answer that only shows a priority. A read that
+/// fails is no limit, and the log says so.
+pub async fn tenant_limit_to_show(admin: &cloacina::Database, tenant: &str) -> u8 {
+    tenant_limit(admin, tenant).await.unwrap_or_else(|e| {
+        warn!(tenant, error = %e, "priority: the limit of the tenant was not read; the answer does not show it");
+        HIGHEST_PRIORITY
+    })
+}
+
+/// The sentence for work that the limit of its tenant holds. `None` when the
+/// server gave the priority as asked, or when a stricter limit held it.
+pub fn tenant_notice(tenant: &str, grant: PriorityGrant, tenant_limit: u8) -> Option<String> {
+    (grant.is_held() && grant.given == tenant_limit).then(|| {
+        format!(
+            "priority {} was asked for and priority {} was given: {} is the best priority that \
+             the work of tenant '{tenant}' can have",
+            grant.asked, grant.given, grant.given
+        )
+    })
 }
 
 /// The highest priority that the code of a package with no record of its
@@ -268,13 +315,16 @@ pub async fn schedule_priority(
         oidc_policy: state.oidc_policy.clone(),
     };
     let limit = limit_now(&lookup, tenant, &row.setter()).await;
-    let grant = PriorityGrant::held_to(asked, Some(limit));
-    let notice = grant.is_held().then(|| {
-        format!(
-            "priority {} was asked for and its runs get priority {}: {} is the highest \
-             priority its creator may set now",
-            grant.asked, grant.given, grant.given
-        )
+    let tenant_limit = tenant_limit_to_show(&state.database, tenant).await;
+    let grant = PriorityGrant::held_to(asked, Some(limit.max(tenant_limit)));
+    let notice = tenant_notice(tenant, grant, tenant_limit).or_else(|| {
+        grant.is_held().then(|| {
+            format!(
+                "priority {} was asked for and its runs get priority {}: {} is the highest \
+                 priority its creator may set now",
+                grant.asked, grant.given, grant.given
+            )
+        })
     });
     (Some(grant), notice)
 }
@@ -306,13 +356,19 @@ pub async fn record_schedule_priority(
 }
 
 /// The sentence of the upload answer: the limit on the runs of a package,
-/// when the limit is below the highest priority.
-pub fn upload_notice(limit: u8) -> Option<String> {
+/// when the limit is below the highest priority. `limit` is the one that
+/// applies, and `tenant_limit` the one of the tenant.
+pub fn upload_notice(limit: u8, tenant_limit: u8) -> Option<String> {
+    let whose = if limit == tenant_limit {
+        "the best priority that the work of this tenant can have"
+    } else {
+        "the highest priority its publisher may set now"
+    };
     (limit > 0).then(|| {
         format!(
-            "the runs of this package are held to priority {limit} or lower: {limit} is the \
-             highest priority its publisher may set now. A workflow or task that declares a \
-             higher priority (a smaller number) runs at {limit}"
+            "the runs of this package are held to priority {limit} or lower: {limit} is {whose}. \
+             A workflow or task that declares a higher priority (a smaller number) runs at \
+             {limit}"
         )
     })
 }
@@ -345,8 +401,21 @@ impl PriorityAuthority for PublisherLimit {
         })
     }
 
+    async fn tenant_limit(&self) -> u8 {
+        if let Some(lookup) = &self.lookup {
+            match tenant_limit(&lookup.admin, &self.tenant).await {
+                Ok(limit) => self.last_tenant_limit.store(limit, Ordering::Relaxed),
+                Err(e) => {
+                    warn!(tenant = %self.tenant, error = %e, "priority: the limit of the tenant was not read; the last one applies");
+                }
+            }
+        }
+        self.last_tenant_limit.load(Ordering::Relaxed)
+    }
+
     async fn given_changed(&self, change: &PriorityChange) {
         let held = change.grant.is_held();
+        let tenant_limit = self.last_tenant_limit.load(Ordering::Relaxed);
         if held {
             warn!(
                 tenant = %self.tenant,
@@ -357,11 +426,17 @@ impl PriorityAuthority for PublisherLimit {
                 priority_asked = change.grant.asked,
                 priority_given = change.grant.given,
                 "priority lowered: the {} asks for priority {} and its runs get priority {}, \
-                 the highest its {} may set now",
+                 {}",
                 change.kind,
                 change.grant.asked,
                 change.grant.given,
-                if change.kind == "schedule" { "creator" } else { "publisher" },
+                if change.grant.given == tenant_limit {
+                    "the best that the work of its tenant can have"
+                } else if change.kind == "schedule" {
+                    "the highest its creator may set now"
+                } else {
+                    "the highest its publisher may set now"
+                },
             );
         }
         let Some(lookup) = &self.lookup else {
@@ -384,6 +459,7 @@ impl PriorityAuthority for PublisherLimit {
                 "priority_asked": change.grant.asked,
                 "priority_given": change.grant.given,
                 "priority_lowered": held,
+                "tenant_limit": tenant_limit,
             }),
         };
         if let Err(e) = dal.audit_events().insert(row).await {
@@ -426,9 +502,30 @@ mod tests {
 
     #[test]
     fn the_upload_notice_names_the_limit() {
-        assert_eq!(upload_notice(0), None);
-        let notice = upload_notice(5).expect("a notice");
+        assert_eq!(upload_notice(0, 0), None);
+        let notice = upload_notice(5, 0).expect("a notice");
         assert!(notice.contains("priority 5"), "{notice}");
+        assert!(notice.contains("its publisher"), "{notice}");
+        let notice = upload_notice(7, 7).expect("a notice");
+        assert!(notice.contains("priority 7"), "{notice}");
+        assert!(notice.contains("this tenant"), "{notice}");
+    }
+
+    /// CLOACINA-T-1813: the sentence names the tenant only when its limit is
+    /// the one that held the work.
+    #[test]
+    fn the_notice_of_the_tenant_is_for_work_that_its_limit_holds() {
+        let held = PriorityGrant::held_to(1, Some(7));
+        let notice = tenant_notice("acme", held, 7).expect("a notice");
+        assert!(
+            notice.contains("priority 1") && notice.contains("priority 7"),
+            "{notice}"
+        );
+        assert!(notice.contains("tenant 'acme'"), "{notice}");
+        assert_eq!(tenant_notice("acme", held, 3), None, "a stricter limit");
+        let as_asked = PriorityGrant::held_to(8, Some(7));
+        assert_eq!(tenant_notice("acme", as_asked, 7), None);
+        assert_eq!(tenant_notice("acme", as_asked, 8), None);
     }
 
     #[test]

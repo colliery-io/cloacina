@@ -156,6 +156,8 @@ mod package_delete;
 mod package_not_in_service;
 /// The pool Secret fields through the pool routes (CLOACINA-T-1510).
 mod pool_secrets;
+/// The priority limit of a tenant (CLOACINA-T-1813).
+mod priority_limit;
 /// Who set a priority, and the limit that holds it (CLOACINA-T-1123).
 mod priority_publisher;
 /// A run with a priority through the router (CLOACINA-T-1123).

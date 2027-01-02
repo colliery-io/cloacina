@@ -177,6 +177,25 @@ uses the same routes.
 |---|---|---|
 | `refuse_dirty_packages` | `false` | The upload refuses a package whose `[metadata] source` has `dirty = true`, with `400 dirty_package`. |
 
+### The priority limit of a tenant
+
+Each tenant has one limit: the best [priority](../../explanation/priority/)
+that its work can have, 0 to 10. 0 is the best priority, so 0 is no limit. A
+tenant with no setting has 0.
+
+| Route | Effect | Permission |
+|---|---|---|
+| `GET /v1/tenants/{tenant_id}/limits/priority` | Gives the limit. | `limits.read`: each role of the tenant |
+| `PUT /v1/tenants/{tenant_id}/limits/priority` | Sets the limit. | `limits.manage`: a platform admin |
+| `DELETE /v1/tenants/{tenant_id}/limits/priority` | Removes the limit. | `limits.manage`: a platform admin |
+
+The body of the `PUT` is `{"max_priority": 4}`. A number that is not 0 to 10
+gets `400 invalid_priority`. Each route gives
+`{"tenant_id": "acme", "max_priority": 4}`. The change applies to the next
+execution that starts. It writes the audit row `priority_limit.set` or
+`priority_limit.clear`. `cloacinactl tenant priority-limit get|set|clear` uses
+the same routes.
+
 ### The tenants file
 
 With `--tenants-file` ([server flags](../server-flags/)), the server reads a
@@ -191,10 +210,11 @@ ConfigMap update. A new digest starts a check of the whole file:
 - The server makes a tenant of the file that does not exist, as
   `POST /v1/tenants` makes it. It adopts a tenant that exists and that no
   file declares: the values of the file replace the stored ones.
-- The server writes `max_agents`, `refuse_dirty_packages` and each pool as the
-  limit, settings and pool routes write them. Absent `max_agents` clears the
-  limit; absent `refuse_dirty_packages` is `false`. The server does not write
-  a value that is the same.
+- The server writes `max_agents`, `refuse_dirty_packages`, `max_priority` and
+  each pool as the limit, settings and pool routes write them. Absent
+  `max_agents` clears the agent limit; absent `refuse_dirty_packages` is
+  `false`; absent `max_priority` clears the priority limit. The server does not
+  write a value that is the same.
 - A pool of a declared tenant that the file does not list stays, and is
   `undeclared`. A tenant or a pool that the file no longer lists is
   `undeclared`. The server removes no tenant, pool or agent: use the delete
@@ -221,6 +241,7 @@ names the tenant or the pool, and the path of the file:
 | `POST /v1/tenants` | the file declares the name |
 | `DELETE /v1/tenants/{schema_name}` | the file declares the tenant |
 | `POST`, `DELETE /v1/tenants/{tenant_id}/limits` | the file declares the tenant |
+| `PUT`, `DELETE /v1/tenants/{tenant_id}/limits/priority` | the file declares the tenant |
 | `PATCH /v1/tenants/{tenant_id}/settings` | the file declares the tenant |
 | `PUT /v1/tenants/{tenant_id}/pools/{pool}` | the file declares the pool, or the file declares the tenant and the pool is new |
 | `DELETE /v1/tenants/{tenant_id}/pools/{pool}` | the file declares the pool |
@@ -542,9 +563,10 @@ queries for any page size.
 ### Priority
 
 The execute route, an instance and a backfill take `priority`, 0 (the highest)
-to 10. The server does not refuse a priority above the limit of the caller. It
-gives the run the limit of the caller, and says so in `priority`
-(`{asked, given}`) and `priority_notice`.
+to 10. Two limits apply: the limit of the caller, and the
+[limit of the tenant](#the-priority-limit-of-a-tenant). The server does not
+refuse a priority above a limit. It gives the run the stricter limit, and says
+so in `priority` (`{asked, given}`) and `priority_notice`.
 
 ### Cancel semantics
 

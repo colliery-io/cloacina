@@ -37,6 +37,7 @@ The file is YAML. The server reads `apiVersion: cloacina.io/v1` and
 | `name` | string | — | Required. The rules of `POST /v1/tenants`: see [Tenant names](#tenant-names). |
 | `max_agents` | integer, 0 or more | the server-wide limit | The agent limit of the tenant: the most agents of the pool `default`. It is the limit of `POST /v1/tenants/{tenant_id}/limits`. Absent: the server clears the limit of the tenant. |
 | `refuse_dirty_packages` | boolean | `false` | The setting of `PATCH /v1/tenants/{tenant_id}/settings`. The upload refuses a package whose source is dirty. |
+| `max_priority` | integer, 0 to 10 | `0` | The best [priority](../../explanation/priority/) that the work of the tenant can have. It is the limit of `PUT /v1/tenants/{tenant_id}/limits/priority`. 0, or absent: no limit. |
 | `pools` | map of pool name to [pool settings](#pool-settings) | `{}` | The pools of the tenant. |
 | `workflow_secrets` | list of [workflow secrets](#workflow-secret) | `[]` | The Kubernetes Secrets that named packages of the tenant get. |
 | `members` | list of [members](#member) | `[]` | The people of the tenant, by email. |
@@ -180,6 +181,7 @@ tenants:
   - name: payments
     max_agents: 6
     refuse_dirty_packages: true
+    max_priority: 2
     pools:
       default:
         cpu_request: 500m

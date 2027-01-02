@@ -66,6 +66,12 @@ fn writes(t: &str, pool: &str) -> Vec<(&'static str, String, Option<serde_json::
         ),
         ("DELETE", format!("/v1/tenants/{t}/limits"), None),
         (
+            "PUT",
+            format!("/v1/tenants/{t}/limits/priority"),
+            Some(serde_json::json!({ "max_priority": 5 })),
+        ),
+        ("DELETE", format!("/v1/tenants/{t}/limits/priority"), None),
+        (
             "PATCH",
             format!("/v1/tenants/{t}/settings"),
             Some(serde_json::json!({ "refuse_dirty_packages": true })),

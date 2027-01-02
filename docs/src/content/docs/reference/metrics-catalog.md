@@ -87,7 +87,7 @@ server has no such limit.
 | `cloacina_fleet_pool_scaled_total` | `direction` | Autoscaler changes of a pool's agent count. `direction` ∈ `up`, `down` (back to the min after `CLOACINA_AUTOSCALE_IDLE_S` idle). Only the replica that led the tick counts. |
 | `cloacina_fleet_undecodable_packets_total` | `kind` | Work packets that an agent could not decode. `kind` ∈ `agent_work`, `agent_poll`. Above zero: the server and an agent run different versions. |
 | `cloacina_fleet_refused_undecodable_total` | — | Undecodable reports that named a delivery row of another agent or tenant. An honest agent does not cause one. |
-| `cloacina_priority_held_total` | `tenant` | Runs that started at a lower [priority](../../explanation/priority/) than asked, because the key or the package may not set that priority. |
+| `cloacina_priority_held_total` | `tenant` | Runs that started at a lower [priority](../../explanation/priority/) than asked, because the limit of the tenant, of the key or of the package does not allow that priority. |
 | `cloacina_fleet_dispatch_deferred_total` | — | Dispatch tries put back because no agent could take the task. The task keeps its attempt count and is tried again after 2 s. Sustained growth: a tenant needs more agents. |
 | `cloacina_fleet_artifact_fetch_refusals_total` | — | Dispatches that an agent refused because it could not fetch the package. The task waits, with no retry used, for up to `--fleet-artifact-fetch-wait-s` per attempt. Sustained growth: agents cannot reach the artifact route, or an artifact is gone. |
 | `cloacina_fleet_secret_key_waits_total` | — | Dispatches of a task that binds a secret, put back because the agent had no one-time key left. Sustained growth: look for `key replenish` warnings in the agent log. |

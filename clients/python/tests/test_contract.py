@@ -290,6 +290,19 @@ def test_fleet_and_limit_lifecycle(client: Client, tenant_name: str) -> None:
     assert cleared.effective_limit == cleared.default_max_agents
 
 
+def test_priority_limit_lifecycle(client: Client, tenant_name: str) -> None:
+    """set the priority limit → read → refuse 11 → clear (CLOACINA-T-1813)."""
+    limit = client.set_tenant_priority_limit(4)
+    assert limit.tenant_id == tenant_name
+    assert limit.max_priority == 4
+    assert client.get_tenant_priority_limit().max_priority == 4
+    with pytest.raises(CloacinaApiError) as exc:
+        client.set_tenant_priority_limit(11)
+    assert exc.value.status == 400
+    assert exc.value.code == "invalid_priority"
+    assert client.clear_tenant_priority_limit().max_priority == 0
+
+
 # ---- backfills (CLOACINA-T-1020) ----
 
 

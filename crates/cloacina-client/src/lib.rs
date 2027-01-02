@@ -77,11 +77,12 @@ use cloacina_api_types::{
     ListResponse, PackageSourceDeletedResponse, PackageSourceInfo, ReactorFire,
     ReactorFireTimeseries, ReactorStatus, RetryBackfillRequest, RotateSecretRequest,
     SecretDeletedResponse, SecretMetadataResponse, SetAgentLimitRequest, SetPackageSourceRequest,
-    TaskOutputResponse, TenantAgentLimitInfo, TenantCreatedResponse, TenantListResponse,
-    TenantRemovedResponse, TenantSettingsInfo, TenantSummary, TriggerDetailResponse,
-    TriggerPauseResponse, TriggerScheduleSummary, TrustedKeyRevokedResponse, TrustedKeySummary,
-    UpdateTenantSettingsRequest, WorkflowDeletedResponse, WorkflowDetail, WorkflowInstanceSummary,
-    WorkflowPauseResponse, WorkflowSourceResponse, WorkflowSummary, WorkflowUploadedResponse,
+    SetTenantPriorityLimitRequest, TaskOutputResponse, TenantAgentLimitInfo, TenantCreatedResponse,
+    TenantListResponse, TenantPriorityLimitInfo, TenantRemovedResponse, TenantSettingsInfo,
+    TenantSummary, TriggerDetailResponse, TriggerPauseResponse, TriggerScheduleSummary,
+    TrustedKeyRevokedResponse, TrustedKeySummary, UpdateTenantSettingsRequest,
+    WorkflowDeletedResponse, WorkflowDetail, WorkflowInstanceSummary, WorkflowPauseResponse,
+    WorkflowSourceResponse, WorkflowSummary, WorkflowUploadedResponse,
     WorkflowVersionActivatedResponse, WorkflowVersionSummary, WsTicketResponse,
 };
 
@@ -2349,6 +2350,62 @@ impl Client {
     ) -> Result<TenantAgentLimitInfo, ClientError> {
         let t = self.tenant_of(tenant);
         self.delete_json(&format!("/v1/tenants/{t}/limits")).await
+    }
+
+    /// The best priority that the work of the tenant can have. 0 is no limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
+    pub async fn get_tenant_priority_limit(
+        &self,
+        tenant: Option<&str>,
+    ) -> Result<TenantPriorityLimitInfo, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.get_json(&format!("/v1/tenants/{t}/limits/priority"))
+            .await
+    }
+
+    /// Sets the best priority that the work of the tenant can have, 0 to 10.
+    /// Needs a platform admin key.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
+    pub async fn set_tenant_priority_limit(
+        &self,
+        max_priority: u8,
+        tenant: Option<&str>,
+    ) -> Result<TenantPriorityLimitInfo, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.put_json(
+            &format!("/v1/tenants/{t}/limits/priority"),
+            &SetTenantPriorityLimitRequest { max_priority },
+        )
+        .await
+    }
+
+    /// Clears the priority limit of the tenant. Needs a platform admin key.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
+    pub async fn clear_tenant_priority_limit(
+        &self,
+        tenant: Option<&str>,
+    ) -> Result<TenantPriorityLimitInfo, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.delete_json(&format!("/v1/tenants/{t}/limits/priority"))
+            .await
     }
 
     // ---- tenant settings (CLOACINA-T-1372) ----

@@ -4516,6 +4516,113 @@
       "path": "cloacinactl tenant settings set"
     },
     {
+      "about": "The priority limit of a tenant: the best priority that its work can have. A platform admin sets it. Each member of the tenant can read it",
+      "args": [],
+      "hidden": false,
+      "name": "priority-limit",
+      "path": "cloacinactl tenant priority-limit"
+    },
+    {
+      "about": "Show the priority limit of a tenant. 0 is no limit",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": null,
+          "hidden": false,
+          "id": "tenant",
+          "long": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANT"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "get",
+      "path": "cloacinactl tenant priority-limit get"
+    },
+    {
+      "about": "Set the best priority that the work of a tenant can have. A run that asks for a better priority runs at the limit",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": null,
+          "hidden": false,
+          "id": "tenant",
+          "long": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANT"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "The limit, from 0 (the best priority, no limit) to 10 (the worst)",
+          "hidden": false,
+          "id": "limit",
+          "long": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "LIMIT"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "set",
+      "path": "cloacinactl tenant priority-limit set"
+    },
+    {
+      "about": "Remove the priority limit of a tenant",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": null,
+          "hidden": false,
+          "id": "tenant",
+          "long": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANT"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "clear",
+      "path": "cloacinactl tenant priority-limit clear"
+    },
+    {
       "about": "The package sources of a tenant: the private git hosts, cargo registries and Python index its builds fetch from (CLOACINA-T-1483). A tenant admin of the tenant, or a platform admin, sets them",
       "args": [],
       "hidden": false,

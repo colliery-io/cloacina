@@ -293,6 +293,9 @@ pub async fn upload_workflow(
             };
             let priority_limit =
                 crate::priority_authority::limit_now(&lookup, &tenant_id, &setter).await;
+            let tenant_limit =
+                crate::priority_authority::tenant_limit_to_show(&state.database, &tenant_id).await;
+            let priority_limit = priority_limit.max(tenant_limit);
             if let Some(package_name) = detail["package_name"].as_str()
                 && let Err(e) = cloacina::dal::DAL::new(grants_db)
                     .priority_grants()
@@ -308,7 +311,8 @@ pub async fn upload_workflow(
             }
             detail["published_by"] = setter.by.clone().into();
             detail["priority_limit"] = priority_limit.into();
-            let priority_notice = crate::priority_authority::upload_notice(priority_limit);
+            let priority_notice =
+                crate::priority_authority::upload_notice(priority_limit, tenant_limit);
             audit_record::note(
                 Some(&tenant_id),
                 AuditEvent::ok(
@@ -612,7 +616,8 @@ async fn interface_fields_of(
 }
 
 /// The workflow priority of a package: what its code declares, and what its
-/// runs get now, cut to the limit of its publisher (CLOACINA-T-1123). `None`
+/// runs get now. The limit of its publisher (CLOACINA-T-1123) and the limit of
+/// the tenant (CLOACINA-T-1813) hold the runs. The result is `None`
 /// when the server has not loaded the workflow (no build yet, or refused).
 async fn package_priority(
     state: &AppState,
@@ -667,14 +672,20 @@ async fn package_priority(
             crate::priority_authority::declared_priority_limit()
         }
     };
-    let grant = cloacina_api_types::PriorityGrant::held_to(asked, limit);
-    let notice = grant.is_held().then(|| {
-        format!(
-            "the workflow declares priority {} and its runs get priority {}: {} is the highest \
-             priority its publisher may set now",
-            grant.asked, grant.given, grant.given
-        )
-    });
+    let tenant_limit =
+        crate::priority_authority::tenant_limit_to_show(&state.database, tenant_id).await;
+    let grant =
+        cloacina_api_types::PriorityGrant::held_to(asked, limit.map(|l| l.max(tenant_limit)));
+    let notice =
+        crate::priority_authority::tenant_notice(tenant_id, grant, tenant_limit).or_else(|| {
+            grant.is_held().then(|| {
+                format!(
+                    "the workflow declares priority {} and its runs get priority {}: {} is the \
+                     highest priority its publisher may set now",
+                    grant.asked, grant.given, grant.given
+                )
+            })
+        });
     (Some(grant), notice)
 }
 

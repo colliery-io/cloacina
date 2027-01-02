@@ -44,6 +44,7 @@
         "name": { "type": "string", "minLength": 1 },
         "max_agents": { "type": "integer", "minimum": 0 },
         "refuse_dirty_packages": { "type": "boolean" },
+        "max_priority": { "type": "integer", "minimum": 0, "maximum": 10 },
         "pools": {
           "type": "object",
           "propertyNames": {

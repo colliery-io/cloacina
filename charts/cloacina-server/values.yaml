@@ -825,8 +825,8 @@ alertWebhook:
 #             packages: [orders-etl]
 tenants:
   # -- The tenants of the file, each one a tenant entry of the tenants file
-  # (`name`, `max_agents`, `refuse_dirty_packages`, `pools`, `members`,
-  # `workflow_secrets`). The chart writes them into the ConfigMap
+  # (`name`, `max_agents`, `refuse_dirty_packages`, `max_priority`, `pools`,
+  # `members`, `workflow_secrets`). The chart writes them into the ConfigMap
   # `<release>-tenants`. Not used when `existingConfigMap` is set.
   items: []
   # -- Write `allow_empty: true` into the file. A file with no tenant is
