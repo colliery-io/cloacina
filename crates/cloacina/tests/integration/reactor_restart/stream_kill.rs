@@ -37,6 +37,7 @@ use cloacina::computation_graph::scheduler::{
 };
 use cloacina::reactor::endpoints::EndpointRegistry;
 use cloacina::reactor::{CompiledGraphFn, InputStrategy, ReactionMode};
+use cloacina::tenant_scope::TenantScope;
 use cloacina_computation_graph::{GraphResult, InputCache, SourceName};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -200,7 +201,7 @@ fn the_process_to_kill() {
         _ => InputStrategy::Latest,
     };
     let hangs = std::env::var(HANGS).is_ok();
-    let stopped = topic.0.join("stop");
+    let stop = topic.clone();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async move {
         let scheduler =
@@ -239,9 +240,13 @@ fn the_process_to_kill() {
         // The parent kills the process, or asks for a stop. The limit is for a
         // parent that died.
         for _ in 0..12_000 {
-            if stopped.exists() {
-                scheduler.shutdown_all().await;
-                return;
+            match stop.lines("stop").first() {
+                Some(1) => return scheduler.shutdown_all().await,
+                Some(_) => {
+                    let scope = TenantScope::untenanted();
+                    return scheduler.unload_graph("stream_kill", scope).await.unwrap();
+                }
+                None => {}
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -284,9 +289,10 @@ impl Process {
         drop(self);
     }
 
-    /// Ends the process as a stop of the server does.
-    fn stop(mut self, topic: &Topic) {
-        topic.append("stop", 1);
+    /// Ends the process as a stop of the server does (`how` 1), or after an
+    /// unload of the graph (2).
+    fn stop(mut self, topic: &Topic, how: u64) {
+        topic.append("stop", how);
         assert!(self.0.wait().unwrap().success());
         std::fs::remove_file(topic.0.join("stop")).unwrap();
     }
@@ -346,6 +352,14 @@ fn a_kill_does_not_lose_the_newest_event_of_a_latest_reactor(backend: Backend) {
 /// A stop of the process loses no event and runs none two times. The source
 /// learns of the last events before it ends.
 fn a_stop_runs_each_event_one_time(backend: Backend) {
+    each_event_runs_one_time(backend, 1);
+}
+
+fn an_unload_runs_each_event_one_time(backend: Backend) {
+    each_event_runs_one_time(backend, 2);
+}
+
+fn each_event_runs_one_time(backend: Backend, how: u64) {
     let store = Store::new(backend);
     let folder = tempfile::tempdir().unwrap();
     let topic = Topic(folder.path().to_path_buf());
@@ -354,7 +368,7 @@ fn a_stop_runs_each_event_one_time(backend: Backend) {
         topic.append("topic", event);
     }
     until("the graph runs", &topic, |t| !t.ran().is_empty());
-    first.stop(&topic);
+    first.stop(&topic, how);
 
     let second = Process::start(folder.path(), &store.place, "sequential", false);
     until("the graph runs on event 200", &topic, |t| {
@@ -368,4 +382,5 @@ on_each_backend!(
     a_kill_loses_no_event_of_a_sequential_reactor,
     a_kill_does_not_lose_the_newest_event_of_a_latest_reactor,
     a_stop_runs_each_event_one_time,
+    an_unload_runs_each_event_one_time,
 );
