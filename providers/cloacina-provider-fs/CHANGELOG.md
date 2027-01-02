@@ -3,6 +3,14 @@
 All notable changes to this provider. Providers version independently of
 cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
+## [0.1.2] - UNRELEASED
+
+### Changed
+
+- The core range is ">=0.14, <0.17": it now admits 0.16. The component keeps fidius
+  0.6.1, which cloacina 0.16 loads. No behavior or config-schema change
+  (CLOACINA-T-1763).
+
 ## [0.1.1] - UNRELEASED
 
 ### Changed

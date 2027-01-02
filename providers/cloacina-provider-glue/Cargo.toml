@@ -11,7 +11,7 @@
 [package]
 exclude = ["certify"]
 name = "cloacina-provider-glue"
-version = "0.1.0"
+version = "0.2.0"
 description = "Glue Data Catalog provider for cloacina: databases, tables, schemas, partitions, and the schema_changed trigger (native)."
 license = "Apache-2.0"
 repository = "https://github.com/colliery-io/cloacina"
@@ -43,10 +43,10 @@ default = ["native"]
 native = []
 
 [dependencies]
-cloacina-macros = "0.15"
-cloacina-constructor-contract = "0.15"
-fidius-core = { version = "=0.6.1", features = ["async"] }
-fidius-macro = "=0.6.1"
+cloacina-macros = "0.16"
+cloacina-constructor-contract = "0.16"
+fidius-core = { version = "=0.7.0", features = ["async"] }
+fidius-macro = "=0.7.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -61,6 +61,8 @@ aws-config = { version = "1", default-features = false, features = ["rt-tokio", 
 # emulator pin.
 aws-sdk-glue = { version = "=1.191.0", default-features = false, features = ["rt-tokio", "default-https-client"] }
 aws-smithy-types = "1"
+# The id of the runtime, in the key of the client map (`ops::client`).
+tokio = { version = "1.45", default-features = false, features = ["rt"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

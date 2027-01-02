@@ -89,7 +89,7 @@ topic = "price.orderbook"
 group = "kafka-price-signal-group"
 
 [metadata.providers]
-cloacina-provider-kafka = "0.1"
+cloacina-provider-kafka = "0.2"
 ```
 
 The source of a `stream` accumulator is a **constructor provider** that the package includes.

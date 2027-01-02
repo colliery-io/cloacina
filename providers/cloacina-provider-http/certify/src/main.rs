@@ -75,7 +75,7 @@ pub mod call_api {
 
     constructor!(
         id = "post_event",
-        from = "cloacina-provider-http@0.1.0",
+        from = "cloacina-provider-http@0.1.1",
         constructor = "request",
         config = {
             connection = "certify",
@@ -106,7 +106,7 @@ pub mod call_api {
 pub mod fetch_big {
     constructor!(
         id = "download",
-        from = "cloacina-provider-http@0.1.0",
+        from = "cloacina-provider-http@0.1.1",
         constructor = "request",
         config = {
             connection = "certify",
@@ -126,7 +126,7 @@ pub mod fetch_big {
 pub mod denied {
     constructor!(
         id = "outside",
-        from = "cloacina-provider-http@0.1.0",
+        from = "cloacina-provider-http@0.1.1",
         constructor = "request",
         config = {
             connection = "certify",
@@ -146,7 +146,7 @@ pub mod denied {
 pub mod busy_default {
     constructor!(
         id = "busy",
-        from = "cloacina-provider-http@0.1.0",
+        from = "cloacina-provider-http@0.1.1",
         constructor = "request",
         config = {
             connection = "certify",
@@ -166,7 +166,7 @@ pub mod busy_default {
 pub mod busy_retry {
     constructor!(
         id = "later",
-        from = "cloacina-provider-http@0.1.0",
+        from = "cloacina-provider-http@0.1.1",
         constructor = "request",
         config = {
             connection = "certify",
@@ -210,7 +210,7 @@ pub mod on_job_done {
 #[trigger(
     on = "on_ready",
     poll_interval = "200ms",
-    from = "cloacina-provider-http@0.1.0",
+    from = "cloacina-provider-http@0.1.1",
     constructor = "url_matches",
     config = {
         connection = "certify",
@@ -231,7 +231,7 @@ pub struct ServiceReady;
 #[trigger(
     on = "on_job_done",
     poll_interval = "200ms",
-    from = "cloacina-provider-http@0.1.0",
+    from = "cloacina-provider-http@0.1.1",
     constructor = "url_matches",
     config = {
         connection = "certify",

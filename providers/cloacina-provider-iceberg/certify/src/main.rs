@@ -71,7 +71,7 @@ pub mod history {
 
     constructor!(
         id = "list_snapshots",
-        from = "cloacina-provider-iceberg@0.2.0",
+        from = "cloacina-provider-iceberg@0.3.0",
         constructor = "list_snapshots",
         runtime = "native",
         config = {
@@ -105,7 +105,7 @@ pub mod append {
 
     constructor!(
         id = "append_rows",
-        from = "cloacina-provider-iceberg@0.2.0",
+        from = "cloacina-provider-iceberg@0.3.0",
         constructor = "append_rows",
         runtime = "native",
         config = {
@@ -136,7 +136,7 @@ pub mod on_new_snapshot {
 #[trigger(
     on = "on_new_snapshot",
     poll_interval = "200ms",
-    from = "cloacina-provider-iceberg@0.2.0",
+    from = "cloacina-provider-iceberg@0.3.0",
     constructor = "new_snapshot",
     runtime = "native",
     config = {

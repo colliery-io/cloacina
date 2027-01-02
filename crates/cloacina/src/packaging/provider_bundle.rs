@@ -725,7 +725,7 @@ mod tests {
             refs,
             vec![ProviderRef {
                 name: "cloacina-provider-fs".into(),
-                version: Some("0.1.1".into())
+                version: Some("0.1.2".into())
             }],
             "the packaged consumer fixture declares exactly one provider ref"
         );
@@ -862,10 +862,10 @@ async fn own() -> Result<TriggerResult, TriggerError> {
             }
         );
         assert_eq!(
-            ProviderRef::parse("cloacina-provider-fs@0.1.1"),
+            ProviderRef::parse("cloacina-provider-fs@0.1.2"),
             ProviderRef {
                 name: "cloacina-provider-fs".into(),
-                version: Some("0.1.1".into())
+                version: Some("0.1.2".into())
             }
         );
     }

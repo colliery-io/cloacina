@@ -55,12 +55,12 @@ CONNECTION = "standing"
 
 # The receiver of the suite, in the namespace of the standing deployment.
 RECEIVER = "standing-receiver.cloacina-bdd-standing.svc.cluster.local:8091"
-POSTGRES = "cloacina-provider-postgres@0.1.0"
-HTTP = "cloacina-provider-http@0.1.0"
-SLACK = "cloacina-provider-slack@0.1.0"
-FS = "cloacina-provider-fs@0.1.1"
-DUCKDB = "cloacina-provider-duckdb@0.1.0"
-PAGERDUTY = "cloacina-provider-pagerduty@0.1.0"
+POSTGRES = "cloacina-provider-postgres@0.2.0"
+HTTP = "cloacina-provider-http@0.1.1"
+SLACK = "cloacina-provider-slack@0.1.1"
+FS = "cloacina-provider-fs@0.1.2"
+DUCKDB = "cloacina-provider-duckdb@0.2.0"
+PAGERDUTY = "cloacina-provider-pagerduty@0.1.1"
 
 # The files of the fs and DuckDB members, in the `/tmp` of the agent.
 NOTE_PATH = "/tmp/standing-providers-note.txt"

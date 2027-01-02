@@ -20,7 +20,7 @@
 # never part of the published crate.
 exclude = ["certify"]
 name = "cloacina-provider-kafka"
-version = "0.1.1"
+version = "0.2.0"
 description = "Kafka event-source provider for cloacina — kafka_source native stream-accumulator constructor (rdkafka lives here, not in core)."
 license = "Apache-2.0"
 repository = "https://github.com/colliery-io/cloacina"
@@ -59,15 +59,15 @@ native = []
 
 [dependencies]
 # The `#[constructor]` / `constructor_provider!` authoring macros (crates.io version dep).
-cloacina-macros = "0.15"
+cloacina-macros = "0.16"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Shared, language-neutral contract types (serde-only → host-safe).
-cloacina-constructor-contract = "0.15"
+cloacina-constructor-contract = "0.16"
 
 # fidius HOST SDK — the native suite shell is emitted with `crate = fidius_core`.
-fidius-core = "0.6.1"
-fidius-macro = "0.6.1"
+fidius-core = "=0.7.0"
+fidius-macro = "=0.7.0"
 
 # The whole point of this provider: the Kafka consumer lives HERE, not in core.
 # Plain (non-tokio) rdkafka — `source()` is a synchronous poll-loop iterator on

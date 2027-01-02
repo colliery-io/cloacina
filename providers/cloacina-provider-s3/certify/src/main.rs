@@ -92,7 +92,7 @@ pub mod objects {
 
     constructor!(
         id = "put_hello",
-        from = "cloacina-provider-s3@0.1.0",
+        from = "cloacina-provider-s3@0.2.0",
         constructor = "put_object",
         runtime = "native",
         config = {
@@ -113,7 +113,7 @@ pub mod objects {
 
     constructor!(
         id = "get_hello",
-        from = "cloacina-provider-s3@0.1.0",
+        from = "cloacina-provider-s3@0.2.0",
         constructor = "get_object",
         runtime = "native",
         config = {
@@ -125,7 +125,7 @@ pub mod objects {
 
     constructor!(
         id = "copy_hello",
-        from = "cloacina-provider-s3@0.1.0",
+        from = "cloacina-provider-s3@0.2.0",
         constructor = "copy",
         runtime = "native",
         config = {
@@ -137,7 +137,7 @@ pub mod objects {
 
     constructor!(
         id = "list_both",
-        from = "cloacina-provider-s3@0.1.0",
+        from = "cloacina-provider-s3@0.2.0",
         constructor = "list",
         runtime = "native",
         config = { region = "", bucket = "certify-s3", prefix = "certify/", endpoint = "", max_keys = 10 },
@@ -155,7 +155,7 @@ pub mod objects {
 
     constructor!(
         id = "delete_copy",
-        from = "cloacina-provider-s3@0.1.0",
+        from = "cloacina-provider-s3@0.2.0",
         constructor = "delete",
         runtime = "native",
         config = {
@@ -167,7 +167,7 @@ pub mod objects {
 
     constructor!(
         id = "list_after",
-        from = "cloacina-provider-s3@0.1.0",
+        from = "cloacina-provider-s3@0.2.0",
         constructor = "list",
         runtime = "native",
         config = { region = "", bucket = "certify-s3", prefix = "certify/", endpoint = "", max_keys = 10 },
@@ -179,7 +179,7 @@ pub mod objects {
 pub mod big {
     constructor!(
         id = "put_big",
-        from = "cloacina-provider-s3@0.1.0",
+        from = "cloacina-provider-s3@0.2.0",
         constructor = "put_object",
         runtime = "native",
         config = {
@@ -190,7 +190,7 @@ pub mod big {
 
     constructor!(
         id = "get_big",
-        from = "cloacina-provider-s3@0.1.0",
+        from = "cloacina-provider-s3@0.2.0",
         constructor = "get_object",
         runtime = "native",
         config = {
@@ -207,7 +207,7 @@ pub mod presign {
 
     constructor!(
         id = "presign_upload",
-        from = "cloacina-provider-s3@0.1.0",
+        from = "cloacina-provider-s3@0.2.0",
         constructor = "presign_put",
         runtime = "native",
         config = {
@@ -242,7 +242,7 @@ pub mod presign {
 
     constructor!(
         id = "presign_download",
-        from = "cloacina-provider-s3@0.1.0",
+        from = "cloacina-provider-s3@0.2.0",
         constructor = "presign_get",
         runtime = "native",
         config = {
@@ -273,7 +273,7 @@ pub mod presign {
 pub mod drop_file {
     constructor!(
         id = "put_inbox",
-        from = "cloacina-provider-s3@0.1.0",
+        from = "cloacina-provider-s3@0.2.0",
         constructor = "put_object",
         runtime = "native",
         config = {
@@ -308,7 +308,7 @@ pub mod on_new_files {
 #[trigger(
     on = "on_new_files",
     poll_interval = "200ms",
-    from = "cloacina-provider-s3@0.1.0",
+    from = "cloacina-provider-s3@0.2.0",
     constructor = "new_objects",
     runtime = "native",
     config = {

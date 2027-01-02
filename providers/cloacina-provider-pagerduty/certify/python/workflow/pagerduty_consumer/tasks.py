@@ -18,7 +18,7 @@ GRANTS = {"http": [ADDR], "env": ["PAGERDUTY_CONSUMER_ROUTING_KEY"]}
 
 cloaca.constructor(
     id="page",
-    from_="cloacina-provider-pagerduty@0.1.0",
+    from_="cloacina-provider-pagerduty@0.1.1",
     constructor="trigger_incident",
     config={
         "connection": "consumer",
@@ -41,7 +41,7 @@ def carry_key(context):
 
 cloaca.constructor(
     id="resolve",
-    from_="cloacina-provider-pagerduty@0.1.0",
+    from_="cloacina-provider-pagerduty@0.1.1",
     constructor="resolve_incident",
     config={
         "connection": "consumer",

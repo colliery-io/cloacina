@@ -45,14 +45,14 @@ pub mod setup {
 
     constructor!(
         id = "drop_orders",
-        from = "cloacina-provider-duckdb@0.1.0",
+        from = "cloacina-provider-duckdb@0.2.0",
         constructor = "execute",
         runtime = "native",
         config = { database = "/tmp/cloacina-certify-duckdb/certify.duckdb", sql = "DROP TABLE IF EXISTS certify_orders" },
     );
     constructor!(
         id = "drop_flags",
-        from = "cloacina-provider-duckdb@0.1.0",
+        from = "cloacina-provider-duckdb@0.2.0",
         constructor = "execute",
         runtime = "native",
         config = { database = "/tmp/cloacina-certify-duckdb/certify.duckdb", sql = "DROP TABLE IF EXISTS certify_flags" },
@@ -60,7 +60,7 @@ pub mod setup {
     );
     constructor!(
         id = "create_orders",
-        from = "cloacina-provider-duckdb@0.1.0",
+        from = "cloacina-provider-duckdb@0.2.0",
         constructor = "execute",
         runtime = "native",
         config = {
@@ -71,7 +71,7 @@ pub mod setup {
     );
     constructor!(
         id = "create_flags",
-        from = "cloacina-provider-duckdb@0.1.0",
+        from = "cloacina-provider-duckdb@0.2.0",
         constructor = "execute",
         runtime = "native",
         config = { database = "/tmp/cloacina-certify-duckdb/certify.duckdb", sql = "CREATE TABLE certify_flags (id BIGINT PRIMARY KEY)" },
@@ -94,7 +94,7 @@ pub mod etl {
 
     constructor!(
         id = "insert_orders",
-        from = "cloacina-provider-duckdb@0.1.0",
+        from = "cloacina-provider-duckdb@0.2.0",
         constructor = "execute",
         runtime = "native",
         config = {
@@ -113,7 +113,7 @@ pub mod etl {
 
     constructor!(
         id = "read_orders",
-        from = "cloacina-provider-duckdb@0.1.0",
+        from = "cloacina-provider-duckdb@0.2.0",
         constructor = "query",
         runtime = "native",
         config = {
@@ -126,7 +126,7 @@ pub mod etl {
 
     constructor!(
         id = "export_orders",
-        from = "cloacina-provider-duckdb@0.1.0",
+        from = "cloacina-provider-duckdb@0.2.0",
         constructor = "query_to_file",
         runtime = "native",
         config = {
@@ -145,7 +145,7 @@ pub mod add_order {
 
     constructor!(
         id = "insert_one",
-        from = "cloacina-provider-duckdb@0.1.0",
+        from = "cloacina-provider-duckdb@0.2.0",
         constructor = "execute",
         runtime = "native",
         config = {
@@ -161,7 +161,7 @@ pub mod raise_flag {
 
     constructor!(
         id = "insert_flag",
-        from = "cloacina-provider-duckdb@0.1.0",
+        from = "cloacina-provider-duckdb@0.2.0",
         constructor = "execute",
         runtime = "native",
         config = { database = "/tmp/cloacina-certify-duckdb/certify.duckdb", sql = "INSERT INTO certify_flags VALUES (1)" },
@@ -200,7 +200,7 @@ pub mod on_new_orders {
 #[trigger(
     on = "on_flag",
     poll_interval = "200ms",
-    from = "cloacina-provider-duckdb@0.1.0",
+    from = "cloacina-provider-duckdb@0.2.0",
     constructor = "rows_present",
     runtime = "native",
     config = { database = "/tmp/cloacina-certify-duckdb/certify.duckdb", sql = "SELECT id FROM certify_flags", max_rows = 10 },
@@ -211,7 +211,7 @@ pub struct FlagRaised;
 #[trigger(
     on = "on_new_orders",
     poll_interval = "200ms",
-    from = "cloacina-provider-duckdb@0.1.0",
+    from = "cloacina-provider-duckdb@0.2.0",
     constructor = "new_rows",
     runtime = "native",
     config = {

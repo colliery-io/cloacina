@@ -60,7 +60,7 @@ pub mod page_and_resolve {
 
     constructor!(
         id = "page",
-        from = "cloacina-provider-pagerduty@0.1.0",
+        from = "cloacina-provider-pagerduty@0.1.1",
         constructor = "trigger_incident",
         config = {
             connection = "certify",
@@ -83,7 +83,7 @@ pub mod page_and_resolve {
 
     constructor!(
         id = "resolve",
-        from = "cloacina-provider-pagerduty@0.1.0",
+        from = "cloacina-provider-pagerduty@0.1.1",
         constructor = "resolve_incident",
         config = {
             connection = "certify",
@@ -100,7 +100,7 @@ pub mod page_and_resolve {
 pub mod page_fixed {
     constructor!(
         id = "page_fixed_key",
-        from = "cloacina-provider-pagerduty@0.1.0",
+        from = "cloacina-provider-pagerduty@0.1.1",
         constructor = "trigger_incident",
         config = {
             connection = "certify",
@@ -119,7 +119,7 @@ pub mod page_fixed {
 pub mod page_retry {
     constructor!(
         id = "page_retry_key",
-        from = "cloacina-provider-pagerduty@0.1.0",
+        from = "cloacina-provider-pagerduty@0.1.1",
         constructor = "trigger_incident",
         config = {
             connection = "certify",
@@ -139,7 +139,7 @@ pub mod page_retry {
 pub mod no_key {
     constructor!(
         id = "page_no_key",
-        from = "cloacina-provider-pagerduty@0.1.0",
+        from = "cloacina-provider-pagerduty@0.1.1",
         constructor = "trigger_incident",
         config = {
             connection = "certify-none",

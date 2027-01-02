@@ -30,7 +30,7 @@
 //!   for the AWS SDK.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use aws_credential_types::provider::ProvideCredentials;
 use cloacina_constructor_contract::ConstructorError;
@@ -74,11 +74,16 @@ impl std::fmt::Debug for S3Setup {
     }
 }
 
-async fn sdk_config(place: &S3Place) -> aws_config::SdkConfig {
-    static CONFIGS: OnceLock<tokio::sync::Mutex<HashMap<(String, String), aws_config::SdkConfig>>> =
+/// The SDK config of a place, made once for each tokio runtime of the provider
+/// load. Its credential chain can keep connections that live on the runtime that
+/// opened them (CLOACINA-T-1407).
+async fn sdk_config(place: &S3Place) -> Arc<aws_config::SdkConfig> {
+    type Key = (tokio::runtime::Id, String, String);
+    static CONFIGS: OnceLock<tokio::sync::Mutex<HashMap<Key, Arc<aws_config::SdkConfig>>>> =
         OnceLock::new();
     let map = CONFIGS.get_or_init(Default::default);
-    let key = (place.region.clone(), place.endpoint.clone());
+    let runtime = tokio::runtime::Handle::current().id();
+    let key = (runtime, place.region.clone(), place.endpoint.clone());
     let mut map = map.lock().await;
     if let Some(c) = map.get(&key) {
         return c.clone();
@@ -90,7 +95,7 @@ async fn sdk_config(place: &S3Place) -> aws_config::SdkConfig {
     if !place.endpoint.is_empty() {
         loader = loader.endpoint_url(&place.endpoint);
     }
-    let c = loader.load().await;
+    let c = Arc::new(loader.load().await);
     map.insert(key, c.clone());
     c
 }
@@ -342,5 +347,26 @@ mod tests {
         };
         let d = format!("{s:?}");
         assert!(!d.contains("very-secret") && !d.contains("AKIDEXAMPLE") && !d.contains("tok"));
+    }
+
+    /// CLOACINA-T-1407: each runtime gets its own config.
+    #[test]
+    fn each_runtime_gets_its_own_config() {
+        fn on_a_new_runtime() -> (Arc<aws_config::SdkConfig>, Arc<aws_config::SdkConfig>) {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            // Makes configs only: no call goes to this endpoint.
+            let place = S3Place {
+                region: "us-east-1".into(),
+                endpoint: "https://192.0.2.10:1407".into(),
+            };
+            rt.block_on(async { (sdk_config(&place).await, sdk_config(&place).await) })
+        }
+        let (a1, a2) = on_a_new_runtime();
+        assert!(Arc::ptr_eq(&a1, &a2), "one config for one runtime");
+        let (b1, _) = on_a_new_runtime();
+        assert!(!Arc::ptr_eq(&a1, &b1), "a new runtime gets a new config");
     }
 }

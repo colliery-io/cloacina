@@ -17,7 +17,7 @@ ADDR = os.environ.get("HTTP_CONSUMER_ADDR", "127.0.0.1:18735")
 
 cloaca.constructor(
     id="post_event",
-    from_="cloacina-provider-http@0.1.0",
+    from_="cloacina-provider-http@0.1.1",
     constructor="request",
     config={
         "connection": "consumer",
@@ -44,7 +44,7 @@ def read_answer(context):
     name="service_ready",
     on="http_consumer",
     poll_interval="1s",
-    from_="cloacina-provider-http@0.1.0",
+    from_="cloacina-provider-http@0.1.1",
     constructor="url_matches",
     config={
         "connection": "consumer",

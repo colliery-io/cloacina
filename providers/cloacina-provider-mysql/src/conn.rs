@@ -20,6 +20,10 @@
 //! environment variables of the agent, `MYSQL_WAREHOUSE_HOST` and so on
 //! (COLLIERY-I-0696, decisions 12 to 20). The pools live for the process: the
 //! author struct of a member is made again for each call, so it cannot hold one.
+//!
+//! The worker of a pool lives on the runtime that made the pool. The host can
+//! stop that runtime, and the next call starts a new one. So each runtime has
+//! its own pools (CLOACINA-T-1407).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -42,21 +46,25 @@ impl Driver for MySql {
 /// The settings of one named connection.
 pub type Settings = settings::Settings<MySql>;
 
-/// The pool of each set of settings in this process.
-fn pools() -> &'static Mutex<HashMap<Settings, Pool>> {
-    static POOLS: OnceLock<Mutex<HashMap<Settings, Pool>>> = OnceLock::new();
+/// The runtime of a pool, and its settings.
+type Key = (tokio::runtime::Id, Settings);
+
+/// The pool of each set of settings, for each runtime of this process.
+fn pools() -> &'static Mutex<HashMap<Key, Pool>> {
+    static POOLS: OnceLock<Mutex<HashMap<Key, Pool>>> = OnceLock::new();
     POOLS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Gives the pool of `connection`, and makes it on first use.
 pub fn pool(connection: &str) -> Result<Pool, ConstructorError> {
     let settings = Settings::from_env(connection)?;
+    let key = (tokio::runtime::Handle::current().id(), settings);
     let mut map = pools().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(p) = map.get(&settings) {
+    if let Some(p) = map.get(&key) {
         return Ok(p.clone());
     }
-    let p = make_pool(connection, &settings)?;
-    map.insert(settings, p.clone());
+    let p = make_pool(connection, &key.1)?;
+    map.insert(key, p.clone());
     Ok(p)
 }
 

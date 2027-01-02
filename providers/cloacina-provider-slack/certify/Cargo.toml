@@ -26,9 +26,9 @@ ignored = ["cloacina-workflow", "tokio", "tracing-subscriber"]
 [workspace]
 
 [dependencies]
-cloacina = { version = "0.15", features = ["constructors-wasm"] }
-cloacina-workflow = "0.15"
-cloacina-testing = "0.15"
+cloacina = { version = ">=0.15, <0.17", features = ["constructors-wasm"] }
+cloacina-workflow = ">=0.15, <0.17"
+cloacina-testing = ">=0.15, <0.17"
 tokio = { version = "1.0", features = ["full"] }
 serde_json = "1.0"
 tempfile = "3"

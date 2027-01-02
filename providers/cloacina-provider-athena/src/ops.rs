@@ -53,13 +53,17 @@ pub async fn new_client(region: &str, endpoint: &str) -> Client {
     Client::new(&loader.load().await)
 }
 
-/// The client of a `region` and `endpoint`, made once per provider load. The
-/// SDK caches and refreshes the credentials inside it, so a member does not
+/// The client of a `region` and `endpoint`, made once for each tokio runtime
+/// of the provider load. A client keeps connections that live on the runtime
+/// that opened them. The host can stop that runtime, and the next call starts a
+/// new one, so the runtime is a part of the key (CLOACINA-T-1407). The SDK caches and refreshes the credentials inside it, so a member does not
 /// ask the chain (or STS, under workload identity) on each call.
 pub async fn client(region: &str, endpoint: &str) -> Client {
-    static CLIENTS: OnceLock<Mutex<HashMap<(String, String), Client>>> = OnceLock::new();
+    type Key = (tokio::runtime::Id, String, String);
+    static CLIENTS: OnceLock<Mutex<HashMap<Key, Client>>> = OnceLock::new();
     let map = CLIENTS.get_or_init(Default::default);
-    let key = (region.to_string(), endpoint.to_string());
+    let runtime = tokio::runtime::Handle::current().id();
+    let key = (runtime, region.to_string(), endpoint.to_string());
     if let Some(c) = map.lock().unwrap().get(&key) {
         return c.clone();
     }
@@ -361,5 +365,31 @@ mod tests {
         assert_eq!(fake.stops.load(Ordering::SeqCst), 1);
         // The last sleep is cut at the deadline: the wait takes 5 s.
         assert_eq!(start.elapsed(), Duration::from_secs(5));
+    }
+
+    /// CLOACINA-T-1407: a client keeps connections that live on the runtime
+    /// that opened them, so each runtime gets its own client.
+    #[test]
+    fn each_runtime_gets_its_own_client() {
+        fn on_a_new_runtime() -> (Client, Client) {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            // Makes clients only: no call goes to this endpoint.
+            let make = || client("us-east-1", "https://192.0.2.10:1407");
+            rt.block_on(async { (make().await, make().await) })
+        }
+        // The clones of one client share their config.
+        let (a1, a2) = on_a_new_runtime();
+        assert!(
+            std::ptr::eq(a1.config(), a2.config()),
+            "one client for one runtime"
+        );
+        let (b1, _) = on_a_new_runtime();
+        assert!(
+            !std::ptr::eq(a1.config(), b1.config()),
+            "a new runtime gets a new client"
+        );
     }
 }

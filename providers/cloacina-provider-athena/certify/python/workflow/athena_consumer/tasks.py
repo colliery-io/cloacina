@@ -17,7 +17,7 @@ import os
 import cloaca
 
 BUCKET = os.environ.get("ATHENA_CONSUMER_BUCKET", "athena-consumer")
-FROM = "cloacina-provider-athena@0.1.0"
+FROM = "cloacina-provider-athena@0.2.0"
 WHERE = {
     "region": "",
     "endpoint": "",

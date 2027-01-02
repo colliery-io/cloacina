@@ -17,7 +17,7 @@ import os
 import cloaca
 
 BUCKET = os.environ.get("S3_CONSUMER_BUCKET", "s3-consumer")
-FROM = "cloacina-provider-s3@0.1.0"
+FROM = "cloacina-provider-s3@0.2.0"
 WHERE = {"region": "", "bucket": BUCKET, "prefix": "reports/", "endpoint": ""}
 
 cloaca.constructor(

@@ -33,7 +33,7 @@ pub mod constructor_demo {
 
     constructor!(
         id = "reader",
-        from = "cloacina-provider-fs@0.1.1",
+        from = "cloacina-provider-fs@0.1.2",
         constructor = "read_file",
         config = { path = "/etc/hostname" },
         grants = { fs = ["ro:/etc"] },
@@ -63,7 +63,7 @@ provider dependencies:
 
 ```toml
 [metadata.providers]
-cloacina-provider-fs = "0.1.1"
+cloacina-provider-fs = "0.1.2"
 # Or a detailed spec, in the same forms as a Cargo dependency:
 # cloacina-provider-fs = { git = "https://github.com/...", tag = "v0.1.1" }
 # cloacina-provider-fs = { path = "/workspace/providers/cloacina-provider-fs" }
@@ -88,7 +88,7 @@ In the workflow module, add a member as you add a task. A task can then depend o
 ```python
 cloaca.constructor(
     id="reader",
-    from_="cloacina-provider-fs@0.1.1",
+    from_="cloacina-provider-fs@0.1.2",
     constructor="read_file",
     config={"path": "/etc/hostname"},
     grants={"fs": ["ro:/etc"]},
@@ -248,7 +248,7 @@ topic = "tour.ticks"
 group = "my-consumer-group"
 
 [metadata.providers]
-cloacina-provider-kafka = "0.1"        # crates.io, { git = ... } or { path = ... }
+cloacina-provider-kafka = "0.2"        # crates.io, { git = ... } or { path = ... }
 ```
 
 For a Rust package, `[metadata.providers]` adds to the `constructor!` references in the source. Use it when the provider must not be in the Cargo graph of your crate, for example a native rdkafka provider. The compiler builds each declared provider for its own runtime (a WASM component or a native cdylib). The source of the accumulator sends its events directly into the boundary channel of the graph.

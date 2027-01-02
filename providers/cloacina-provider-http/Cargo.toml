@@ -11,7 +11,7 @@
 [package]
 exclude = ["certify"]
 name = "cloacina-provider-http"
-version = "0.1.0"
+version = "0.1.1"
 description = "HTTP provider for cloacina: a request task member and a url_matches trigger member (WASM, wasm32-wasip3)."
 license = "Apache-2.0"
 repository = "https://github.com/colliery-io/cloacina"
@@ -35,8 +35,8 @@ name = "emit_manifest"
 path = "src/bin/emit_manifest.rs"
 
 [dependencies]
-cloacina-macros = "0.15"
-cloacina-constructor-contract = { version = "0.15", features = ["http"] }
+cloacina-macros = ">=0.15, <0.17"
+cloacina-constructor-contract = { version = ">=0.15, <0.17", features = ["http"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

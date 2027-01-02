@@ -928,3 +928,28 @@ db_test!(csv_values_have_the_forms_of_the_other_providers, {
     .unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), SAME_CSV);
 });
+
+/// CLOACINA-T-1407: the host can stop the runtime of a provider, and the next
+/// call starts a new one. Each runtime gets a pool that works on it.
+#[test]
+fn a_new_runtime_works_after_the_old_one_stopped() {
+    setup();
+    for name in ["HOST", "PORT", "USER", "PASSWORD", "DATABASE", "SSLMODE"] {
+        let value = conn::test_env::get(&format!("POSTGRES_PROVIDER_TEST_{name}")).unwrap();
+        conn::test_env::set(&format!("POSTGRES_T1407_RUNTIMES_{name}"), &value);
+    }
+    for turn in 0..3 {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let rows = rt.block_on(async {
+            let query = run_query("t1407_runtimes", "SELECT 1 AS n", &[], 1);
+            tokio::time::timeout(std::time::Duration::from_secs(20), query).await
+        });
+        let rows = rows
+            .unwrap_or_else(|_| panic!("runtime {turn}: no answer in 20 s"))
+            .unwrap_or_else(|e| panic!("runtime {turn}: {e}"));
+        assert_eq!(rows[0]["n"], 1, "runtime {turn}");
+    }
+}

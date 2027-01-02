@@ -17,7 +17,7 @@ import cloaca
 
 cloaca.constructor(
     id="py_reader",
-    from_="cloacina-provider-fs@0.1.1",
+    from_="cloacina-provider-fs@0.1.2",
     constructor="read_file",
     config={"path": "/etc/hostname"},
     grants={"fs": ["ro:/etc"]},

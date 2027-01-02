@@ -355,7 +355,7 @@ topic = "prod.market.orderbook"
 group = "market-maker-prod"
 
 [metadata.providers]
-cloacina-provider-kafka = "0.1"
+cloacina-provider-kafka = "0.2"
 ```
 
 The broker address is not in the package: `{{ KAFKA_BROKER }}` reads
