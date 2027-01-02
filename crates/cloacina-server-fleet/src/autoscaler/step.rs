@@ -303,7 +303,9 @@ pub struct StepInputs<'a> {
 ///
 /// The pool `default` has the agent limit of the tenant as its max. Its min is
 /// the floor ([`ScaleConfig::floor`]), and at least 1 for a tenant with poll
-/// triggers or reactors. The min holds also when the limit is below it.
+/// triggers or reactors. The min holds also when the limit is below it. While a
+/// reactor waits for an agent of the right platform, the min is one more
+/// ([`crate::fleet_poll_dispatcher::default_pool_bounds`]).
 /// Another pool has its own `min_agents` and `max_agents`
 /// (`other_pool_bounds`).
 ///
@@ -503,6 +505,14 @@ async fn read_tenant(inputs: &StepInputs<'_>, tenant: &str) -> Option<TenantWork
         .iter()
         .filter(|a| a.tenant_id.as_deref() == Some(tenant))
         .cloned()
+        .map(|mut agent| {
+            // CLOACINA-T-1795: the owner of a reactor is not idle, also before
+            // its next heartbeat. Else a scale-down removes it.
+            if inputs.poll_floor.reactor_owners.contains(&agent.agent_id) {
+                agent.in_flight = agent.in_flight.max(1);
+            }
+            agent
+        })
         .collect();
     Some(TenantWork {
         dal,
@@ -628,7 +638,7 @@ async fn pool_bounds(
             state.and_then(|s| s.desired_count),
         ));
     }
-    let max = match ctx
+    let limit = match ctx
         .admin_dal
         .agent_limits()
         .effective_limit(tenant, ctx.inputs.default_max_agents)
@@ -640,11 +650,14 @@ async fn pool_bounds(
             return None;
         }
     };
-    // The floor (and the poll floor of CLOACINA-T-1077) holds
-    // also over a tenant limit below it.
-    let min = crate::fleet_poll_dispatcher::tenant_floor(
-        ctx.inputs.cfg.floor,
-        ctx.inputs.poll_floor.polls.contains(tenant),
+    let poll_floor = ctx.inputs.poll_floor;
+    let (min, max) = crate::fleet_poll_dispatcher::default_pool_bounds(
+        crate::fleet_poll_dispatcher::tenant_floor(
+            ctx.inputs.cfg.floor,
+            poll_floor.polls.contains(tenant),
+        ),
+        limit,
+        poll_floor.wrong_platform.contains(tenant),
     );
     let desired = fleet
         .desired
@@ -652,7 +665,7 @@ async fn pool_bounds(
         .find(|(t, _)| *t == tenant)
         .map(|(_, d)| *d)
         .unwrap_or(0);
-    Some((min, max.max(min), desired))
+    Some((min, max, desired))
 }
 
 /// CLOACINA-T-1167: writes on the waiting tasks of the pool why they wait,

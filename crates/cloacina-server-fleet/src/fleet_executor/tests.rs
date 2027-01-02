@@ -3505,19 +3505,8 @@ mod refusals {
             }
         }
 
-        /// The reactor gets no owner while the server cannot read the build for
-        /// the agent. The next tick after the read works starts it.
-        #[tokio::test]
-        async fn a_reactor_start_waits_for_the_build_of_its_agent() {
-            let stack = two_builds().await;
-            let registry = agent_with(&stack, "reactors", REACTOR_JOB_CAPABILITY).await;
-            let assigner = ReactorAssigner::new(
-                stack.dal.clone(),
-                Arc::new(OneSchema(stack.dal.clone())),
-                registry,
-                cloacina::delivery::WakeHandle::new(),
-            );
-            let part = HostedReactorPart {
+        fn reactor_part() -> HostedReactorPart {
+            HostedReactorPart {
                 reactor_name: "rx".into(),
                 package_name: "full_pkg".into(),
                 package_version: "1.0.0".into(),
@@ -3532,14 +3521,70 @@ mod refusals {
                 graph: None,
                 accumulator_overrides: Vec::new(),
                 entry_module: None,
-            };
+            }
+        }
+
+        /// The reactor gets no owner while the server cannot read the build for
+        /// the agent. The next tick after the read works starts it.
+        #[tokio::test]
+        async fn a_reactor_start_waits_for_the_build_of_its_agent() {
+            let stack = two_builds().await;
+            let registry = agent_with(&stack, "reactors", REACTOR_JOB_CAPABILITY).await;
+            let assigner = ReactorAssigner::new(
+                stack.dal.clone(),
+                Arc::new(OneSchema(stack.dal.clone())),
+                registry,
+                cloacina::delivery::WakeHandle::new(),
+            );
             Away::Digests.set(&stack, true).await;
-            assigner.assign("public", part).await.unwrap();
+            assigner.assign("public", reactor_part()).await.unwrap();
             let placed = assigner.tick().await;
             Away::Digests.set(&stack, false).await;
             assert!(packets(&stack, "reactors").await.is_empty());
             assert_eq!(placed, 0);
 
+            assert_eq!(assigner.tick().await, 1);
+            let sent = packets(&stack, "reactors").await;
+            let start: ReactorStartPacket = serde_json::from_slice(&sent[0].payload).unwrap();
+            assert_eq!(start.packages[0].artifact.digest, OF_THE_AGENT);
+        }
+
+        /// CLOACINA-T-1795: a package with only its primary build, for a
+        /// different platform. The agent does not get the reactor. It gets it
+        /// when the package has a build for its platform.
+        #[tokio::test]
+        async fn a_reactor_waits_for_a_build_for_the_platform_of_its_agent() {
+            let stack = stack(policy(1, RetryCondition::AllErrors)).await;
+            rust_build_of(&stack.dal, &compiler_target()).await;
+            let registry = agent_with(&stack, "reactors", REACTOR_JOB_CAPABILITY).await;
+            let assigner = ReactorAssigner::new(
+                stack.dal.clone(),
+                Arc::new(OneSchema(stack.dal.clone())),
+                registry,
+                cloacina::delivery::WakeHandle::new(),
+            );
+            assigner.assign("public", reactor_part()).await.unwrap();
+            assert_eq!(assigner.tick().await, 0);
+            assert!(packets(&stack, "reactors").await.is_empty());
+            let mut listed = assigner.reactors().await.unwrap();
+            assigner.explain_waits(&mut listed).await;
+            let why = listed[0].wait_reason.as_ref().expect("a reason");
+            assert_eq!(why.code, TaskWaitReason::PLATFORM, "{}", why.message);
+            assert!(why.message.contains(&compiler_target()), "{}", why.message);
+
+            stack
+                .dal
+                .workflow_packages()
+                .upsert_artifact(
+                    "full_pkg",
+                    "1.0.0",
+                    None,
+                    &host_target_triple(),
+                    OF_THE_AGENT,
+                    b"a library".to_vec(),
+                )
+                .await
+                .unwrap();
             assert_eq!(assigner.tick().await, 1);
             let sent = packets(&stack, "reactors").await;
             let start: ReactorStartPacket = serde_json::from_slice(&sent[0].payload).unwrap();

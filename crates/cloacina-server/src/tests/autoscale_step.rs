@@ -34,6 +34,7 @@ use cloacina_service_dal::FleetAgent;
 
 use crate::autoscaler::step::{StepInputs, run};
 use crate::autoscaler::{ScaleConfig, SpareTimers};
+use crate::fleet_poll_dispatcher::PollFloor;
 use cloacina_service_dal::ServiceDal;
 
 const TENANT: &str = "public";
@@ -88,14 +89,26 @@ async fn step(
     cfg: &ScaleConfig,
     spare: &SpareTimers,
 ) {
+    let floor = PollFloor {
+        polls: poll_tenants.clone(),
+        ..Default::default()
+    };
+    step_with_floor(state, live, &floor, cfg, spare).await;
+}
+
+/// Runs one autoscale step with `live` as the roster, and this poll floor.
+async fn step_with_floor(
+    state: &AppState,
+    live: &[FleetAgent],
+    poll_floor: &PollFloor,
+    cfg: &ScaleConfig,
+    spare: &SpareTimers,
+) {
     run(StepInputs {
         admin: &state.database,
         tenants: &state.tenant_databases,
         live,
-        poll_floor: &crate::fleet_poll_dispatcher::PollFloor {
-            polls: poll_tenants.clone(),
-            ..Default::default()
-        },
+        poll_floor,
         default_max_agents: state.default_max_agents,
         cfg,
         spare,
@@ -358,6 +371,197 @@ async fn the_tenant_limit_caps_default_and_the_poll_floor_holds_over_it() {
     assert_eq!(capped, 1);
     assert_eq!(held.as_deref(), Some(TaskWaitReason::TENANT_AGENT_LIMIT));
     assert_eq!(floored, 1, "the poll floor holds over a limit of 0");
+}
+
+/// CLOACINA-T-1795: a reactor waits because the live agent of the tenant is of
+/// the wrong platform. The agent does not count as the floor, so the pool gets
+/// one more, up to the limit and not more than one. When an agent owns the
+/// reactor, the idle agent goes and the owner stays, also when the owner sent no
+/// heartbeat since.
+#[tokio::test]
+#[serial]
+async fn an_agent_of_the_wrong_platform_is_not_the_floor() {
+    let state = test_state().await;
+    let dal = DAL::new(state.database.clone());
+    // A tenant of its own: the waiting tasks of `public` also need agents.
+    let cleanup = super::role_cleanup::Cleanup::new();
+    let name = format!("t1795_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    let tenant = cleanup.tenant(&name);
+    let token = create_test_api_key(&state).await;
+    let created = super::tenant_removal::create(&state, &token, &tenant).await;
+    assert_eq!(created, StatusCode::CREATED);
+    let cfg = no_wait();
+    let mut wrong = live_agent("t1795-wrong", DEFAULT_AGENT_POOL, 2, 0);
+    let mut owner = live_agent("t1795-owner", DEFAULT_AGENT_POOL, 2, 0);
+    for agent in [&mut wrong, &mut owner] {
+        agent.tenant_id = Some(tenant.clone());
+    }
+    owner.registered_at.0 = wrong.registered_at.0 + chrono::Duration::seconds(60);
+    let waits = PollFloor {
+        polls: [tenant.clone()].into(),
+        wrong_platform: [tenant.clone()].into(),
+        ..Default::default()
+    };
+    let owned = PollFloor {
+        polls: [tenant.clone()].into(),
+        reactor_owners: [owner.agent_id.clone()].into(),
+        ..Default::default()
+    };
+
+    let mut counts = Vec::new();
+    for limit in [1, 5] {
+        let limits = dal.agent_limits();
+        limits.set_tenant_limit(&tenant, limit).await.unwrap();
+        dal.agent_desired().set_desired(&tenant, 1).await.unwrap();
+        let live = [wrong.clone(), owner.clone()];
+        // The second step has two agents of the wrong platform.
+        for live in [&live[..1], &live[..]] {
+            step_with_floor(&state, live, &waits, &cfg, &SpareTimers::default()).await;
+            counts.push(dal.agent_desired().get_desired(&tenant).await.unwrap());
+        }
+    }
+    sql(
+        &state,
+        format!(
+            "UPDATE agent_pool_scale SET idle_since = now() - interval '1 hour' \
+             WHERE tenant_id = '{tenant}' AND pool = '{DEFAULT_AGENT_POOL}'"
+        ),
+    )
+    .await;
+    let live = [wrong.clone(), owner.clone()];
+    step_with_floor(&state, &live, &owned, &cfg, &SpareTimers::default()).await;
+    let after = dal.agent_desired().get_desired(&tenant).await.unwrap();
+    let plan = crate::autoscaler::removal::pool_agents(&tenant, DEFAULT_AGENT_POOL);
+
+    dal.agent_limits()
+        .clear_tenant_limit(&tenant)
+        .await
+        .unwrap();
+    let _ = dal
+        .agent_pool_scale()
+        .delete_pool(&tenant, DEFAULT_AGENT_POOL)
+        .await;
+
+    assert_eq!(counts, [1, 1, 2, 2], "one more, and only under the limit");
+    assert_eq!(after, 1, "the idle agent goes");
+    let plan = plan.expect("the agents of the pool");
+    assert_eq!(plan.first_idle().unwrap().agent_id, wrong.agent_id);
+    assert_eq!(plan.busy.len(), 1);
+}
+
+/// CLOACINA-T-1795: the poll floor finds the tenant whose reactor waits for a
+/// platform. A failed read of the builds leaves the tenant alone.
+#[tokio::test]
+#[serial]
+async fn the_poll_floor_names_a_tenant_with_agents_of_the_wrong_platform() {
+    use crate::reactor_assigner::{PackageBuilds, ReactorAssigner};
+    use cloacina::reactor::host::{HostedReactorPart, ReactorHost};
+    use cloacina_server_fleet::package_needs::PackageNeeds;
+
+    /// A build for `arm` only, or a failed read.
+    struct Builds(std::sync::Mutex<Result<(), String>>);
+
+    #[async_trait::async_trait]
+    impl PackageBuilds for Builds {
+        async fn build_for(
+            &self,
+            _: Option<&str>,
+            _: &str,
+            _: &str,
+        ) -> Result<(cloacina_fleet_protocol::ArtifactRef, String), String> {
+            Err("no agent gets a start here".to_string())
+        }
+
+        async fn needs_of(&self, _: Option<&str>, _: &str) -> Result<Option<PackageNeeds>, String> {
+            self.0.lock().unwrap().clone()?;
+            Ok(Some(PackageNeeds {
+                interfaces: Vec::new(),
+                platforms: Some(vec!["arm".to_string()]),
+            }))
+        }
+    }
+
+    let state = test_state().await;
+    let tenant = format!("t1795_{}", uuid::Uuid::new_v4().simple());
+    let builds = Arc::new(Builds(std::sync::Mutex::new(Ok(()))));
+    let assigner = ReactorAssigner::with_builds(
+        DAL::new(state.database.clone()),
+        builds.clone(),
+        state.agent_registry.clone(),
+        cloacina::delivery::WakeHandle::new(),
+    );
+    let part = HostedReactorPart {
+        reactor_name: "rx".into(),
+        package_name: "pkg".into(),
+        package_version: "1.0.0".into(),
+        reactor: Some(cloacina::cloacina_workflow_plugin::ReactorPackageMetadata {
+            name: "rx".into(),
+            package_name: "pkg".into(),
+            reaction_mode: "when_any".into(),
+            accumulators: Vec::new(),
+            criteria_accumulators: Vec::new(),
+            member: None,
+        }),
+        graph: None,
+        accumulator_overrides: Vec::new(),
+        entry_module: None,
+    };
+    assigner.assign(&tenant, part).await.expect("assign");
+    let limit = crate::autoscaler::limit::StepLimit::default();
+    let read = async || {
+        let floor = crate::fleet_poll_dispatcher::read_poll_floor(
+            &state.database,
+            &state.tenant_databases,
+            Some(&assigner),
+            &limit,
+        );
+        let floor = floor.await.expect("the poll floor");
+        assert!(floor.polls.contains(&tenant));
+        (
+            floor.wrong_platform.contains(&tenant),
+            floor.unread.contains(&tenant),
+        )
+    };
+    let with_no_agent = read().await;
+    let agent = format!("t1795-{}", uuid::Uuid::new_v4().simple());
+    state
+        .agent_registry
+        .register(
+            cloacina_service_dal::FleetAgentRegistration {
+                agent_id: agent.clone(),
+                target_triple: "x86".into(),
+                capabilities: vec![cloacina::fleet::REACTOR_JOB_CAPABILITY.into()],
+                max_concurrency: 1,
+                cpu_millis: None,
+                memory_bytes: None,
+                agent_version: None,
+                protocol_version: None,
+                plugin_interface_version: None,
+            },
+            Vec::new(),
+            &cloacina::security::ownership::Principal {
+                key_id: uuid::Uuid::new_v4(),
+                tenant_id: Some(tenant.clone()),
+                is_admin: false,
+            },
+        )
+        .await
+        .expect("register")
+        .expect("a free id");
+    let with_the_wrong_agent = read().await;
+    *builds.0.lock().unwrap() = Err("the database is away".to_string());
+    let with_a_failed_read = read().await;
+    for table in ["fleet_agents", "reactor_assignments"] {
+        sql(
+            &state,
+            format!("DELETE FROM {table} WHERE tenant_id = '{tenant}'"),
+        )
+        .await;
+    }
+
+    assert_eq!(with_no_agent, (false, false));
+    assert_eq!(with_the_wrong_agent, (true, false));
+    assert_eq!(with_a_failed_read, (false, true));
 }
 
 /// Scale down and its cooldown: an idle pool above its min first gets its

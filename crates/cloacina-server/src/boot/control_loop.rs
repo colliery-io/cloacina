@@ -224,9 +224,11 @@ async fn poll_floor(ctx: &ControlLoop) -> Option<PollFloor> {
     if !ctx.poll_floor {
         return Some(PollFloor::default());
     }
+    let reactors = crate::reactor_assigner::current();
     let floor = crate::fleet_poll_dispatcher::read_poll_floor(
         &ctx.db,
         &ctx.tenant_databases,
+        reactors.as_deref(),
         &ctx.limits.poll_floor,
     );
     match floor.await {
