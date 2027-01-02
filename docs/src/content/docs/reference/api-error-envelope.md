@@ -156,6 +156,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | `at_capacity` | `POST /v1/tenants/{tenant_id}/fleet/provision` | `desired_count` is at the effective limit. |
 | `workflow_paused` | `POST .../workflows/{name}/execute`, `POST .../triggers/{name}/fire` | The workflow is paused. Resume it before you execute it. On `fire`: each workflow of the trigger is paused. |
 | `workflow_version_not_built` | `POST .../workflows/{name}/versions/{version}/activate` | The version has no successful build. |
+| `version_from_old_release` | `POST .../workflows/{name}/versions/{version}/activate` | A release before 0.16.0 stored this version, and it does not run. Publish the package with a new version number. |
 | `package_building` | `DELETE .../workflows/{name}/{version}` | The compiler builds the package version now. The server removes nothing. Delete it when the build ends. |
 | `package_in_use` | `DELETE .../workflows/{name}/{version}` | An execution that has not finished runs on this version. The server removes nothing. Retry when the executions finish, or cancel them. |
 | `instance_exists` | `POST .../workflows/{name}/instances` | The workflow has an instance with this name. |

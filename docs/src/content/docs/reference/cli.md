@@ -558,12 +558,16 @@ Sends a `.cloacina` archive as a multipart POST to
 ### `package list`, `versions`, `activate`, `delete`
 
 - `--filter` is a substring match on the package name, on the client.
-- `--needs-new-build` shows only the Rust packages built for a plugin
-  interface that the server does not load. A rebuild of each from kept source
-  still has the old interface. Each row names the version, the interface of
-  the build (`BUILT FOR`), the interface that the release loads (`LOADS`) and
-  the step to take. With `--all-tenants` (platform admin key), the list
-  covers every tenant.
+- `--needs-new-build` shows only the packages that need a new publish. There
+  are two causes:
+  - A release before 0.16.0 stored the version, for Rust or for Python. The
+    version [does not run](../troubleshooting/#is-from-a-release-before-0160).
+  - A Rust package has a build for a plugin interface that the server does not
+    load. A rebuild of it from kept source still has the old interface.
+- Each row of `--needs-new-build` names the version, the interface of the build
+  (`BUILT FOR`), the interface that the release loads (`LOADS`), the cause and
+  the step to take. With `--all-tenants` (platform admin key), the list covers
+  each tenant.
 - `BUILT FOR` also shows the interface of a library that an older fidius
   version built, such as a package built against the 0.12 crates. When the
   command cannot find the interface of the library, `BUILT FOR` is `?` and the
@@ -592,7 +596,8 @@ Sends a `.cloacina` archive as a multipart POST to
   holds the workflow. Exit code 3.
 - `package activate` makes an earlier built version active, with no rebuild.
   Use it to go back after a bad release. Running executions stay on their
-  version. Exit code 5 when the version does not exist or has no build.
+  version. Exit code 5 when the version does not exist or has no build, or
+  when a release before 0.16.0 stored it.
 - `package delete` finds the package by its ID, then deletes its name and
   version.
 

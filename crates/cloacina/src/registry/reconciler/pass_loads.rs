@@ -53,6 +53,9 @@ pub(super) struct PassLoads {
     /// pass goes back to it when the load of the new one fails
     /// (CLOACINA-T-1664).
     pub(super) replaced: HashMap<String, WorkflowMetadata>,
+    /// The versions in service that have no catalog entry. They do not load
+    /// (CLOACINA-T-1782).
+    pub(super) before_catalog: HashSet<WorkflowPackageId>,
     /// The loads that wait for a trigger of another package.
     waiting: Vec<StagedPackage>,
     /// The loads that failed because a reactor of another package was not
@@ -198,6 +201,10 @@ impl RegistryReconciler {
             "Reconciler: loading {} v{} (id={})",
             package.package_name, package.version, package.id
         );
+        if pass.before_catalog.contains(&package.id) {
+            let error = self.refuse_before_catalog(&package).await;
+            return self.end_load(package, Err(error), pass).await;
+        }
         let staged = match self.described_triggers(package.id).await {
             Ok(triggers) => match self.check_trigger_names(&package, &triggers, pass).await {
                 Ok(()) => self.stage_package(package.clone()).await,
@@ -301,7 +308,11 @@ impl RegistryReconciler {
             if is_stale_artifact_error(&message) {
                 self.request_new_build(&package, &message, &e).await;
             }
-            self.record_failed_load(&package, &e.to_string()).await;
+            // The compiler describes no version from before the catalog.
+            let waits = !pass.before_catalog.contains(&package.id)
+                && self.waits_for_document(package.id).await;
+            self.record_failed_load(&package, &e.to_string(), waits)
+                .await;
         }
         pass.failed.push((package.id, message));
         if let Some(earlier) = earlier {

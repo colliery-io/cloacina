@@ -86,6 +86,30 @@ pub struct VersionInUse {
     pub package_hash: String,
 }
 
+/// A package version that a release before 0.16.0 stored (CLOACINA-T-1782).
+/// See [`WorkflowRegistry::versions_before_catalog`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionBeforeCatalog {
+    /// The package row.
+    pub id: WorkflowPackageId,
+    /// The package name.
+    pub package_name: String,
+    /// The package version.
+    pub version: String,
+    /// `true` when another version replaced it.
+    pub replaced: bool,
+}
+
+impl VersionBeforeCatalog {
+    /// The error that says why the version does not run.
+    pub fn error(&self) -> RegistryError {
+        RegistryError::VersionBeforeCatalog {
+            package_name: self.package_name.clone(),
+            version: self.version.clone(),
+        }
+    }
+}
+
 /// The main trait of the workflow registry.
 ///
 /// `WorkflowRegistry` defines the core operations on packaged workflows. An
@@ -549,6 +573,16 @@ pub trait WorkflowRegistry: Send + Sync {
     /// The default implementation returns none. It is for registries that
     /// store no signatures.
     async fn versions_in_use(&self) -> Result<Vec<VersionInUse>, RegistryError> {
+        Ok(Vec::new())
+    }
+
+    /// CLOACINA-T-1782: the built versions with no entry in the package
+    /// catalog. They do not run. These are the versions in service, and each
+    /// replaced version while a run with a pin to it has not ended.
+    ///
+    /// The default implementation returns none. It is for registries with no
+    /// package catalog.
+    async fn versions_before_catalog(&self) -> Result<Vec<VersionBeforeCatalog>, RegistryError> {
         Ok(Vec::new())
     }
 

@@ -31,6 +31,7 @@
 //! - `ReconcileResult`: the result of one reconcile pass.
 //! - `PackageState`: the state of one loaded package.
 
+mod before_catalog;
 mod earlier_version;
 mod from_document;
 mod load_state;
@@ -1015,6 +1016,7 @@ impl RegistryReconciler {
         );
 
         pass.unloaded = refused_after_revoke;
+        pass.before_catalog = self.end_replaced_before_catalog().await?;
 
         // Unload packages that are no longer in the database
         for package_id in packages_to_unload {

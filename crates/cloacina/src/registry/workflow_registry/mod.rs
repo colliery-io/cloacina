@@ -1171,6 +1171,12 @@ impl<S: RegistryStorage> WorkflowRegistry for WorkflowRegistryImpl<S> {
         self.versions_in_use().await
     }
 
+    async fn versions_before_catalog(
+        &self,
+    ) -> Result<Vec<crate::registry::traits::VersionBeforeCatalog>, RegistryError> {
+        self.versions_before_catalog().await
+    }
+
     async fn cancel_package_runs(
         &self,
         package_name: &str,

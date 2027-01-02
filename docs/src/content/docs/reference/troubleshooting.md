@@ -373,16 +373,33 @@ cannot unregister a package while it has active executions
 (`Package is in use: my_workflow v0.1.0 has 3 active executions`): wait for
 them, or cancel them.
 
-### "was stored by a release before 0.16.0"
+### "is from a release before 0.16.0"
 
-**Symptom:** `my_workflow v0.1.0 was stored by a release before 0.16.0, and
-that version number cannot be used again.`
+**Symptom:** `my_workflow v0.1.0 is from a release before 0.16.0. Cloacina does
+not run it, and does not take this version number again.` The text is the
+answer to an upload, to an activation and to a run request. It is also the
+`load_error` of the version and the error of each execution that the server
+cancelled.
 
 **Cause:** the upgrade to 0.16.0 does not carry the packages of 0.15.0 into
-the package catalog. The server refuses their version numbers, also for the
-same files.
+the package catalog. A version with no entry in the catalog does not run:
 
-**Fix:** increase the version in `package.toml`, pack the package and upload it.
+- The server does not load the version, and its schedules start no execution.
+- The server cancels each execution of the version that has not ended.
+- The compiler does not build the version again.
+- The server refuses the version number, also for the same files.
+
+The server removes no package. The versions list and the source of the package
+stay.
+
+**Fix:**
+
+1. List these packages with `cloacinactl package list --needs-new-build`. A
+   platform admin adds `--all-tenants`.
+2. In a Rust package, set the `cloacina` crates to `0.16`.
+3. Increase the version in `package.toml`.
+4. Publish the package with `cloacinactl package publish`.
+5. Start each cancelled execution again.
 
 ### "is not a semantic version"
 

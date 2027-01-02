@@ -24,7 +24,7 @@ use fidius_catalog::PLATFORM;
 
 use super::WorkflowRegistryImpl;
 use super::builds::{BuiltRow, StoreBuild};
-use crate::dal::unified::package_catalog::CatalogRows;
+use crate::dal::unified::package_catalog::{CatalogRows, in_catalog};
 use crate::database::universal_types::UniversalBinary;
 use crate::registry::error::RegistryError;
 use crate::registry::traits::RegistryStorage;
@@ -239,6 +239,36 @@ fn workflow_name_of_json(json: &str) -> Option<String> {
         .ok()
         .map(|named| named.workflow_name)
         .filter(|name| !name.is_empty())
+}
+
+/// The columns of an [`InterfaceStatus`]: the name, the version, the plugin
+/// interface, the mark `needs_new_build`, and whether the catalog has an entry.
+type InterfaceRow = (String, String, Option<i32>, Option<String>, bool);
+
+fn interface_status_of(row: InterfaceRow) -> InterfaceStatus {
+    let (package_name, version, built_for, mark, has_entry) = row;
+    InterfaceStatus {
+        plugin_interface_version: built_for.and_then(|v| u32::try_from(v).ok()),
+        needs_new_build: new_publish_reason(&package_name, &version, has_entry, mark),
+    }
+}
+
+/// Why a version needs a new publish: it has no catalog entry
+/// (CLOACINA-T-1782), or `mark`, for a library of an older plugin interface.
+fn new_publish_reason(
+    package_name: &str,
+    version: &str,
+    has_entry: bool,
+    mark: Option<String>,
+) -> Option<String> {
+    if has_entry {
+        return mark;
+    }
+    let error = RegistryError::VersionBeforeCatalog {
+        package_name: package_name.to_string(),
+        version: version.to_string(),
+    };
+    Some(error.to_string())
 }
 
 /// The end of a long reason, at most 64 KiB, on a character boundary.
@@ -1157,6 +1187,54 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(names)
     }
 
+    /// See
+    /// [`WorkflowRegistry::versions_before_catalog`](crate::registry::traits::WorkflowRegistry::versions_before_catalog).
+    pub(super) async fn versions_before_catalog(
+        &self,
+    ) -> Result<Vec<crate::registry::traits::VersionBeforeCatalog>, RegistryError> {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::{UniversalBool, UniversalUuid};
+
+        let dal = self.dal();
+        let rows: Vec<(UniversalUuid, String, String, UniversalBool)> =
+            crate::interact_on_backend!(dal, |conn| {
+                workflow_packages::table
+                    .filter(workflow_packages::build_status.eq("success"))
+                    .filter(diesel::dsl::not(in_catalog()))
+                    .select((
+                        workflow_packages::id,
+                        workflow_packages::package_name,
+                        workflow_packages::version,
+                        workflow_packages::superseded,
+                    ))
+                    .load(conn)
+            })
+            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        let replaced: Vec<Uuid> = rows
+            .iter()
+            .filter(|(.., superseded)| superseded.is_true())
+            .map(|(id, ..)| id.0)
+            .collect();
+        let mut open = std::collections::HashSet::new();
+        // In chunks, to keep under the bind limits.
+        for chunk in replaced.chunks(500) {
+            let packages = dal.workflow_packages();
+            open.extend(packages.versions_with_open_runs(chunk).await?);
+        }
+        Ok(rows
+            .into_iter()
+            .filter(|(id, .., superseded)| !superseded.is_true() || open.contains(&id.0))
+            .map(|(id, package_name, version, superseded)| {
+                crate::registry::traits::VersionBeforeCatalog {
+                    id: id.0,
+                    package_name,
+                    version,
+                    replaced: superseded.is_true(),
+                }
+            })
+            .collect())
+    }
+
     /// The versions that a run can use, for the check after a revoke
     /// (CLOACINA-T-1745). See
     /// [`WorkflowRegistry::versions_in_use`](crate::registry::traits::WorkflowRegistry::versions_in_use).
@@ -1312,12 +1390,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// The target loses the reason of an earlier load that failed
     /// (CLOACINA-T-1664): this activation tries its load again.
     ///
-    /// Errors: `PackageNotFound` when the version does not exist.
-    /// `ValidationError` when the version has no successful build.
-    ///
     /// # Errors
     ///
     /// Returns `RegistryError::PackageNotFound` when the version does not exist.
+    /// Returns `RegistryError::VersionBeforeCatalog` when the version is from a
+    /// release before 0.16.0.
     /// Returns `RegistryError::ValidationError` when the version has no successful
     /// build. Returns `RegistryError::Database` when the transaction fails.
     pub async fn activate_package_version(
@@ -1330,6 +1407,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
         enum Outcome {
             NotFound,
+            BeforeCatalog,
             NotBuilt(String),
             Active(Uuid),
         }
@@ -1342,7 +1420,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let outcome: Outcome = crate::interact_on_backend!(dal, |conn| {
             conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
                 tx.lock_published(&name)?;
-                let target: Option<(UniversalUuid, String, UniversalBool)> =
+                let target: Option<(UniversalUuid, String, UniversalBool, bool)> =
                     workflow_packages::table
                         .filter(workflow_packages::package_name.eq(&name))
                         .filter(workflow_packages::version.eq(&ver))
@@ -1350,12 +1428,16 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                             workflow_packages::id,
                             workflow_packages::build_status,
                             workflow_packages::superseded,
+                            in_catalog(),
                         ))
                         .first(tx)
                         .optional()?;
-                let Some((target_id, status, superseded)) = target else {
+                let Some((target_id, status, superseded, has_entry)) = target else {
                     return Ok(Outcome::NotFound);
                 };
+                if !has_entry {
+                    return Ok(Outcome::BeforeCatalog);
+                }
                 if status != "success" {
                     return Ok(Outcome::NotBuilt(status));
                 }
@@ -1413,6 +1495,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 package_name: package_name.to_string(),
                 version: version.to_string(),
             }),
+            Outcome::BeforeCatalog => Err(RegistryError::VersionBeforeCatalog {
+                package_name: package_name.to_string(),
+                version: version.to_string(),
+            }),
             Outcome::NotBuilt(status) => Err(RegistryError::ValidationError {
                 reason: format!(
                     "version {version} of {package_name} has build status '{status}': \
@@ -1428,8 +1514,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///
     /// The method uses one transaction. It changes the rows only when three
     /// conditions hold. The failed row is live (not superseded). The earlier
-    /// row has a successful build and the superseded flag. No other version
-    /// of the name is active.
+    /// row has a successful build, a catalog entry and the superseded flag. No
+    /// other version of the name is active.
     ///
     /// The failed row then gets the superseded flag and `reason` in
     /// `load_error`, and keeps its build status. The earlier row is active
@@ -1480,6 +1566,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     .filter(workflow_packages::package_name.eq(&name))
                     .filter(workflow_packages::superseded.eq(UniversalBool(true)))
                     .filter(workflow_packages::build_status.eq("success"))
+                    .filter(in_catalog())
                     .count()
                     .get_result(tx)?;
                 // The failed row may be a refused one (`failed`), and a newer
@@ -2266,8 +2353,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// interface hash that does not match. The recorded artifact is older
     /// than the ABI that the host expects, and only a rebuild fixes it.
     ///
-    /// It changes only `success` and `failed` rows. It never changes a
-    /// running `building` claim. Returns `true` when the row changed.
+    /// It changes only `success` and `failed` rows with a catalog entry. It
+    /// never changes a running `building` claim. Returns `true` when the row changed.
     ///
     /// # Errors
     ///
@@ -2281,6 +2368,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             diesel::update(
                 workflow_packages::table
                     .filter(workflow_packages::id.eq(pid))
+                    .filter(in_catalog())
                     .filter(workflow_packages::build_status.eq_any(["success", "failed"])),
             )
             .set((
@@ -2329,6 +2417,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 workflow_packages::table
                     .filter(workflow_packages::build_status.eq("success"))
                     .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                    .filter(in_catalog())
                     .filter(
                         workflow_packages::plugin_interface_version
                             .is_null()
@@ -2721,7 +2810,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// The packages in service that need a new publish (CLOACINA-T-1085),
-    /// by name.
+    /// by name. These have a library for an older plugin interface that a
+    /// rebuild cannot change, or no catalog entry (CLOACINA-T-1782).
     ///
     /// # Errors
     ///
@@ -2733,13 +2823,24 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         use crate::database::universal_types::{UniversalBool, UniversalUuid};
 
         let dal = self.dal();
-        type Row = (UniversalUuid, String, String, Option<i32>, Option<String>);
+        type Row = (
+            UniversalUuid,
+            String,
+            String,
+            Option<i32>,
+            Option<String>,
+            bool,
+        );
         let rows: Vec<Row> = crate::interact_on_backend!(dal, |conn| {
             use diesel::prelude::*;
             workflow_packages::table
                 .filter(workflow_packages::build_status.eq("success"))
                 .filter(workflow_packages::superseded.eq(UniversalBool(false)))
-                .filter(workflow_packages::needs_new_build.is_not_null())
+                .filter(
+                    workflow_packages::needs_new_build
+                        .is_not_null()
+                        .or(diesel::dsl::not(in_catalog())),
+                )
                 .order(workflow_packages::package_name.asc())
                 .select((
                     workflow_packages::id,
@@ -2747,6 +2848,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     workflow_packages::version,
                     workflow_packages::plugin_interface_version,
                     workflow_packages::needs_new_build,
+                    in_catalog(),
                 ))
                 .load(conn)
         })
@@ -2754,12 +2856,13 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(rows
             .into_iter()
             .map(
-                |(id, package_name, version, piv, reason)| PackageNeedingNewBuild {
+                |(id, package_name, version, piv, mark, has_entry)| PackageNeedingNewBuild {
                     id: id.0,
+                    reason: new_publish_reason(&package_name, &version, has_entry, mark)
+                        .unwrap_or_default(),
                     package_name,
                     version,
                     built_for: piv.and_then(|v| u32::try_from(v).ok()),
-                    reason: reason.unwrap_or_default(),
                 },
             )
             .collect())
@@ -2778,29 +2881,24 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         use crate::database::universal_types::UniversalUuid;
 
         let dal = self.dal();
-        let rows: Vec<(UniversalUuid, Option<i32>, Option<String>)> =
-            crate::interact_on_backend!(dal, |conn| {
-                use diesel::prelude::*;
-                workflow_packages::table
-                    .select((
-                        workflow_packages::id,
+        let rows: Vec<(UniversalUuid, InterfaceRow)> = crate::interact_on_backend!(dal, |conn| {
+            workflow_packages::table
+                .select((
+                    workflow_packages::id,
+                    (
+                        workflow_packages::package_name,
+                        workflow_packages::version,
                         workflow_packages::plugin_interface_version,
                         workflow_packages::needs_new_build,
-                    ))
-                    .load(conn)
-            })
-            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+                        in_catalog(),
+                    ),
+                ))
+                .load(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
         Ok(rows
             .into_iter()
-            .map(|(id, piv, needs)| {
-                (
-                    id.0,
-                    InterfaceStatus {
-                        plugin_interface_version: piv.and_then(|v| u32::try_from(v).ok()),
-                        needs_new_build: needs,
-                    },
-                )
-            })
+            .map(|(id, row)| (id.0, interface_status_of(row)))
             .collect())
     }
 
@@ -2819,22 +2917,21 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
         let pid = UniversalUuid(package_id);
         let dal = self.dal();
-        let row: Option<(Option<i32>, Option<String>)> = crate::interact_on_backend!(dal, |conn| {
-            use diesel::prelude::*;
+        let row: Option<InterfaceRow> = crate::interact_on_backend!(dal, |conn| {
             workflow_packages::table
                 .filter(workflow_packages::id.eq(pid))
                 .select((
+                    workflow_packages::package_name,
+                    workflow_packages::version,
                     workflow_packages::plugin_interface_version,
                     workflow_packages::needs_new_build,
+                    in_catalog(),
                 ))
                 .first(conn)
                 .optional()
         })
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
-        Ok(row.map(|(piv, needs)| InterfaceStatus {
-            plugin_interface_version: piv.and_then(|v| u32::try_from(v).ok()),
-            needs_new_build: needs,
-        }))
+        Ok(row.map(interface_status_of))
     }
 
     /// Writes what a load of the built version `package_id` gave
@@ -2919,7 +3016,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// The version that was in service before `package_id`, when no server
     /// has loaded `package_id` (CLOACINA-T-1665). It is the replaced version of
     /// the same package that a server loaded last. `None` when a server has
-    /// loaded `package_id`, and when no replaced version has such a record.
+    /// loaded `package_id`, and when no replaced version has such a record. A
+    /// version with no catalog entry does not count (CLOACINA-T-1782).
     ///
     /// # Errors
     ///
@@ -2948,6 +3046,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 .filter(workflow_packages::package_name.eq(name))
                 .filter(workflow_packages::superseded.eq(UniversalBool(true)))
                 .filter(workflow_packages::build_status.eq("success"))
+                .filter(in_catalog())
                 .filter(workflow_packages::loaded_at.is_not_null())
                 .filter(workflow_packages::load_error.is_null())
                 .order(workflow_packages::loaded_at.desc())
@@ -3000,6 +3099,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             workflow_packages::table
                 .filter(workflow_packages::build_status.eq("success"))
                 .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                .filter(in_catalog())
                 .filter(
                     workflow_packages::metadata_document_version
                         .is_null()
@@ -3433,6 +3533,7 @@ pub async fn maintenance_build_limits(
         workflow_packages::table
             .filter(workflow_packages::build_status.eq("success"))
             .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+            .filter(in_catalog())
             .filter(
                 workflow_packages::plugin_interface_version
                     .is_null()
@@ -3493,6 +3594,7 @@ pub async fn build_queue_stats(
             workflow_packages::table
                 .filter(workflow_packages::superseded.eq(UniversalBool(false)))
                 .filter(workflow_packages::build_status.eq("success"))
+                .filter(in_catalog())
                 .filter(workflow_packages::metadata_document_version.is_null().or(
                     workflow_packages::metadata_document_version.lt(
                         crate::registry::package_description::PACKAGE_DESCRIPTION_VERSION as i32,
@@ -3507,6 +3609,7 @@ pub async fn build_queue_stats(
         let interface_due = workflow_packages::table
             .filter(workflow_packages::build_status.eq("success"))
             .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+            .filter(in_catalog())
             .filter(
                 workflow_packages::plugin_interface_version
                     .is_null()

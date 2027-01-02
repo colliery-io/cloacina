@@ -893,6 +893,8 @@ mod unified_schema {
 
     diesel::allow_tables_to_appear_in_same_query!(catalog_packages, catalog_versions);
 
+    diesel::allow_tables_to_appear_in_same_query!(catalog_versions, workflow_packages);
+
     diesel::allow_tables_to_appear_in_same_query!(
         workflow_execution_package_pins,
         workflow_executions,

@@ -23,9 +23,10 @@
   (CLOACINA-T-1734). The compiler opens the library of each bundled native
   provider. Before, a Rust package with such a provider built, and its tasks
   failed on the agent. The error names the provider.
-- **A Python package with an old native provider is on the list of packages
-  that need a new build** (CLOACINA-T-1734). The server sends it only to agents
-  that can load the provider. Before, the server sent it to each agent.
+- **A Python package whose native provider has an old plugin interface is on
+  the list of packages that need a new publish** (CLOACINA-T-1734). The server
+  sends it only to agents that can load the provider. Before, the server sent
+  it to each agent.
 - **A rebuild of a package in service that fails keeps the providers of the
   package** (CLOACINA-T-1734). Before, the compiler had already replaced them.
 - **A rebuild for a new plugin interface also renews the builds for other
@@ -42,24 +43,9 @@
 
 ### Upgrade notes
 
-- **Each Rust package and each native provider needs a new build**
-  (CLOACINA-T-1734). Upgrade in the order of the compatibility promise: scale
-  the compilers to zero, then upgrade the servers, the compilers and the
-  agents.
-  - The compiler of this release builds each Rust package again from its kept
-    source, one time. A package whose pins resolve to the crates of this
-    release needs no more work.
-  - A package that pins `0.15`, or has an old `Cargo.lock`, needs a person.
-    Change the pin to `0.16`, update `Cargo.lock` and publish the package.
-  - `cloacinactl package list --needs-new-build --all-tenants` lists the
-    packages that need a new publish, with the reason and the step.
-  - A package on the list runs on the agents of 0.15. When the last agent of
-    0.15 of its tenant and pool stops, its tasks fail at once with the reason.
-    Its schedules continue to start executions, and these fail. So publish the
-    packages before you stop the last agent of 0.15.
-  - An execution that started on a version that is no longer in service needs
-    an agent of 0.15. Let such executions end before you upgrade the last
-    agent.
+- **Each native provider needs a new build** (CLOACINA-T-1734). A Rust package
+  that pins `0.15`, or has an old `Cargo.lock`, needs the pin `0.16` and a new
+  `Cargo.lock` before its new publish. See the note on the packages of 0.15.
 - **A package that bundles a native provider needs a release of the provider
   for 0.16** (CLOACINA-T-1734). The native providers are `athena`, `duckdb`,
   `glue`, `iceberg`, `kafka`, `mysql`, `postgres` and `s3`. The releases for

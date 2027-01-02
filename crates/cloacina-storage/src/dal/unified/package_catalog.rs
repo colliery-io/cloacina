@@ -53,6 +53,20 @@ use crate::database::{BackendType, Database, WriteTransaction};
 /// the namespace separates nothing.
 pub const NAMESPACE: &str = "cloacina";
 
+/// The condition that a row of `workflow_packages` has an entry in the
+/// catalog. A row without one is from a release before 0.16.0, and does not
+/// run (CLOACINA-T-1782).
+#[diesel::dsl::auto_type(no_type_alias)]
+pub fn in_catalog() -> _ {
+    let namespace: &'static str = NAMESPACE;
+    diesel::dsl::exists(
+        catalog_versions::table
+            .filter(catalog_versions::namespace.eq(namespace))
+            .filter(catalog_versions::name.eq(workflow_packages::package_name))
+            .filter(catalog_versions::version.eq(workflow_packages::version)),
+    )
+}
+
 /// Why a step of the catalog failed.
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogFailure {

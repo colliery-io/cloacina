@@ -390,7 +390,7 @@ state and a `superseded` flag:
 | `false` | `success` | active | In service. At most one per package. |
 | `false` | `pending`, `building` | candidate | Waits for its build. The active version is not touched. |
 | `false` | `failed` | failed | The build failed. The active version is not touched. |
-| `true` | `success` | superseded | Was active. Can be made active again. |
+| `true` | `success` | superseded | Was active. Can be made active again, but not when a release before 0.16.0 stored it. |
 | `true` | `skipped` | skipped | A newer upload or an activation replaced it before it was built, or while it was building. It is never built or made active again. `build_error` names the version that replaced it. |
 | `true` | other | abandoned | A candidate that a newer upload or an activation replaced, after its build failed. |
 
@@ -491,7 +491,9 @@ waits until the replica loads the workflow.
 The execute route answers `404 workflow_not_loaded` when a version of the
 workflow is in service and the replica still cannot load it. Two causes give
 this answer: the server refused the package at load, or its load did not end
-within 10 seconds.
+within 10 seconds. The text has the reason of a refusal. For a version that a
+release before 0.16.0 stored, it names the package, the version and the next
+step.
 
 ### What started an execution
 

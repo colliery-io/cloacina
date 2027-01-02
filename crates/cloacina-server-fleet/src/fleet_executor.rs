@@ -41,7 +41,7 @@
 //!   no agent is eligible, the task row records why, and the task waits. When
 //!   the package needs a new build and none can come, the task fails at once.
 
-use cloacina::registry::PackageTaskSettings;
+use cloacina::registry::{PackageTaskSettings, RegistryError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1338,7 +1338,9 @@ impl FleetExecutor {
     /// `default` with no request (CLOACINA-T-1027).
     ///
     /// A name that does not parse, a package with no active artifact, or a
-    /// failed read fails the attempt.
+    /// failed read fails the attempt. A version from a release before 0.16.0
+    /// fails the task, with no wait for a build or an agent and no retry
+    /// (CLOACINA-T-1782).
     async fn resolve_pinned_task(&self, run: &Dispatch<'_>) -> Result<PinnedTask, ExecutionResult> {
         let event = run.event;
         let namespace = match cloacina::parse_namespace(&event.task_name) {
@@ -1384,6 +1386,28 @@ impl FleetExecutor {
                 return Err(self.fail(run, &retry_policy, message).await);
             }
         };
+        match self
+            .dal
+            .workflow_packages()
+            .has_catalog_entry(UniversalUuid(package.package_id))
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                let error = RegistryError::VersionBeforeCatalog {
+                    package_name: namespace.package_name.clone(),
+                    version: package.version.clone(),
+                };
+                let name = &namespace.package_name;
+                return Err(self
+                    .fail_for_good(run, name, &retry_policy, error.to_string())
+                    .await);
+            }
+            Err(e) => {
+                let message = format!("catalog entry lookup failed: {}", e);
+                return Err(self.fail(run, &retry_policy, message).await);
+            }
+        }
         let primary_target = package.primary_build_target();
 
         let (retry_policy, own_limit, placement) = match self
@@ -1579,7 +1603,10 @@ impl FleetExecutor {
                 InterfaceMiss::WaitForAgent => {}
                 InterfaceMiss::WaitForBuild(message) => reason.message = message,
                 InterfaceMiss::Fail(message) => {
-                    return self.fail_for_plugin_interface(run, pinned, message).await;
+                    let name = &pinned.namespace.package_name;
+                    return self
+                        .fail_for_good(run, name, &pinned.retry_policy, message)
+                        .await;
                 }
             }
             info!(
@@ -1600,22 +1627,23 @@ impl FleetExecutor {
         self.defer_for_capacity(event, &reason).await
     }
 
-    /// CLOACINA-T-1085: no agent and no new build can run the package. The task
+    /// CLOACINA-T-1085: nothing can run this version of the package. The task
     /// fails at once with `message` and gets no retry.
-    async fn fail_for_plugin_interface(
+    async fn fail_for_good(
         &self,
         run: &Dispatch<'_>,
-        pinned: &PinnedTask,
+        package_name: &str,
+        retry_policy: &RetryPolicy,
         message: String,
     ) -> ExecutionResult {
         warn!(
             task_id = %run.event.task_execution_id,
-            package = %pinned.namespace.package_name,
+            package = %package_name,
             "fleet: the task fails: {message}"
         );
         let no_retries = RetryPolicy {
             max_attempts: 0,
-            ..pinned.retry_policy.clone()
+            ..retry_policy.clone()
         };
         self.fail(run, &no_retries, message).await
     }
