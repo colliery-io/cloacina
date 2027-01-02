@@ -784,6 +784,7 @@ mod tests {
             ("DATABASE_URL", "postgres://user:secret@host/db"),
             ("CLOACINA_T_1054_MARKER", "parent-only"),
             ("CLOACINA_SECRET_KEK", "kek"),
+            ("CLOACINA_BUILDER_KEY", "builder"),
             ("CARGO_REGISTRY_TOKEN", "token"),
         ];
         for (k, v) in secrets {

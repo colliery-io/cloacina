@@ -19,6 +19,7 @@
 //! This module gives:
 //! - the [`KeyManager`] trait, which manages signing keys and trusted keys;
 //! - [`DbKeyManager`], the implementation that keeps keys in the database;
+//! - [`BuilderKeyStore`], the keys that the compilers sign their builds with;
 //! - key generation, encryption of private keys, and PEM export and import;
 //! - [`SecretStore`] and the secret resolvers, which keep and supply secrets;
 //! - the fleet secret transport (`fleet_secret`) and secret grants (`secret_grant`);
@@ -28,6 +29,7 @@
 pub mod api_keys;
 #[cfg_attr(feature = "server-internal", visibility::make(pub))]
 pub(crate) mod audit;
+mod builder_key;
 mod db_key_manager;
 #[cfg(feature = "server-internal")]
 pub mod fleet_secret;
@@ -40,6 +42,9 @@ mod verification;
 #[cfg(feature = "server-internal")]
 pub mod workflow_secret;
 
+pub use builder_key::{
+    BUILDER_KEY_ENV, BuilderKey, BuilderKeyError, BuilderKeyInfo, BuilderKeyKind, BuilderKeyStore,
+};
 pub use cloacina_storage::tenant_org::tenant_org_id;
 pub use db_key_manager::DbKeyManager;
 #[cfg(feature = "server-internal")]
