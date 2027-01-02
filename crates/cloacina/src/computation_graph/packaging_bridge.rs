@@ -978,6 +978,7 @@ pub(crate) struct BatchAccumulatorFactory {
 }
 
 impl BatchAccumulatorFactory {
+    /// Makes the factory. With `None` in the two, no flush occurs by itself.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) fn new(
         flush_interval: Option<std::time::Duration>,

@@ -1360,16 +1360,25 @@ impl BoundaryReceiver {
     /// boundary on the queue. Then it signals the executor.
     ///
     /// Gives the boundary back when the queue is at its cap. A persist
-    /// barrier is not a boundary: see [`Self::answer_persist_barrier`].
+    /// barrier is not a boundary: see [`Self::answer_persist_barriers`].
     async fn take_boundary(
         &mut self,
         source: SourceName,
         bytes: Vec<u8>,
     ) -> Option<(SourceName, Vec<u8>)> {
         if source.as_str() == PERSIST_BARRIER_SOURCE {
-            self.answer_persist_barrier().await;
-            return None;
+            return self.answer_persist_barriers().await;
         }
+        self.keep_boundary(source, bytes).await
+    }
+
+    /// The part of [`Self::take_boundary`] for a boundary that is not a
+    /// barrier.
+    async fn keep_boundary(
+        &mut self,
+        source: SourceName,
+        bytes: Vec<u8>,
+    ) -> Option<(SourceName, Vec<u8>)> {
         self.record_arrival(&source);
         match self.input_strategy {
             InputStrategy::Latest => {
@@ -1401,18 +1410,36 @@ impl BoundaryReceiver {
     /// CLOACINA-T-1320: writes the state, with each boundary taken before the
     /// barrier, and answers the oldest waiter. After a failed write, it drops
     /// the waiter with no answer.
-    async fn answer_persist_barrier(&self) {
-        let stored = self.writer.persist(Some(&self.seq_queue)).await;
-        let waiter = self
-            .barriers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pop_front();
-        if let Some(waiter) = waiter
-            && stored
-        {
-            let _ = waiter.send(());
+    ///
+    /// CLOACINA-T-1794: first it takes what is in the channel. One write then
+    /// answers the barriers of many boundaries. Gives a boundary back when the
+    /// queue is at its cap, as [`Self::take_boundary`] does.
+    async fn answer_persist_barriers(&mut self) -> Option<(SourceName, Vec<u8>)> {
+        let mut barriers = 1;
+        let mut held = None;
+        for _ in 0..self.accumulator_rx.len() {
+            let Ok((source, bytes)) = self.accumulator_rx.try_recv() else {
+                break;
+            };
+            if source.as_str() == PERSIST_BARRIER_SOURCE {
+                barriers += 1;
+                continue;
+            }
+            held = self.keep_boundary(source, bytes).await;
+            if held.is_some() {
+                break;
+            }
         }
+        let stored = self.writer.persist(Some(&self.seq_queue)).await;
+        let mut waiters = self.barriers.lock().unwrap_or_else(|e| e.into_inner());
+        for _ in 0..barriers {
+            if let Some(waiter) = waiters.pop_front()
+                && stored
+            {
+                let _ = waiter.send(());
+            }
+        }
+        held
     }
 
     /// Records the time of a boundary of `source`, and sets the cache age of
@@ -1877,4 +1904,4 @@ fn record_reactor_persist_failure(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

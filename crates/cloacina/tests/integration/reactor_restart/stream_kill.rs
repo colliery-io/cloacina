@@ -200,6 +200,7 @@ fn the_process_to_kill() {
         _ => InputStrategy::Latest,
     };
     let hangs = std::env::var(HANGS).is_ok();
+    let stopped = topic.0.join("stop");
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async move {
         let scheduler =
@@ -235,8 +236,15 @@ fn the_process_to_kill() {
             })
             .await
             .unwrap();
-        // The parent kills the process. The limit is for a parent that died.
-        tokio::time::sleep(Duration::from_secs(120)).await;
+        // The parent kills the process, or asks for a stop. The limit is for a
+        // parent that died.
+        for _ in 0..12_000 {
+            if stopped.exists() {
+                scheduler.shutdown_all().await;
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     });
 }
 
@@ -274,6 +282,13 @@ impl Process {
 
     fn kill(self) {
         drop(self);
+    }
+
+    /// Ends the process as a stop of the server does.
+    fn stop(mut self, topic: &Topic) {
+        topic.append("stop", 1);
+        assert!(self.0.wait().unwrap().success());
+        std::fs::remove_file(topic.0.join("stop")).unwrap();
     }
 }
 
@@ -328,7 +343,29 @@ fn a_kill_does_not_lose_the_newest_event_of_a_latest_reactor(backend: Backend) {
     assert_eq!(run_after_a_kill(backend, "latest"), [5]);
 }
 
+/// A stop of the process loses no event and runs none two times. The source
+/// learns of the last events before it ends.
+fn a_stop_runs_each_event_one_time(backend: Backend) {
+    let store = Store::new(backend);
+    let folder = tempfile::tempdir().unwrap();
+    let topic = Topic(folder.path().to_path_buf());
+    let first = Process::start(folder.path(), &store.place, "sequential", false);
+    for event in 1..=200 {
+        topic.append("topic", event);
+    }
+    until("the graph runs", &topic, |t| !t.ran().is_empty());
+    first.stop(&topic);
+
+    let second = Process::start(folder.path(), &store.place, "sequential", false);
+    until("the graph runs on event 200", &topic, |t| {
+        t.ran().contains(&200)
+    });
+    second.kill();
+    assert_eq!(topic.ran(), (1..=200).collect::<Vec<_>>());
+}
+
 on_each_backend!(
     a_kill_loses_no_event_of_a_sequential_reactor,
     a_kill_does_not_lose_the_newest_event_of_a_latest_reactor,
+    a_stop_runs_each_event_one_time,
 );
