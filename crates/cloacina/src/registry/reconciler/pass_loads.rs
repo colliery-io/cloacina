@@ -308,8 +308,7 @@ impl RegistryReconciler {
             if is_stale_artifact_error(&message) {
                 self.request_new_build(&package, &message, &e).await;
             }
-            let waits = self.waits_for_document(package.id, pass).await;
-            self.record_failed_load(&package, &e.to_string(), waits)
+            self.record_failed_load(&package, &e.to_string(), pass)
                 .await;
         }
         pass.failed.push((package.id, message));
