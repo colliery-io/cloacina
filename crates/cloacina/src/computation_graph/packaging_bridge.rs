@@ -971,12 +971,14 @@ impl BatchAccumulator for JsonListBatchAccumulator {
 /// events in a buffer. It flushes the whole buffer as one boundary on the
 /// flush interval, or when the buffer is full. Like `StateAccumulatorFactory`,
 /// the socket feeds it. So it fits the spawn contract with no FFI change.
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) struct BatchAccumulatorFactory {
     flush_interval: Option<std::time::Duration>,
     max_buffer_size: Option<usize>,
 }
 
 impl BatchAccumulatorFactory {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) fn new(
         flush_interval: Option<std::time::Duration>,
         max_buffer_size: Option<usize>,

@@ -15,20 +15,26 @@
  */
 
 //! CLOACINA-T-1792: the events of a batch accumulator over a restart of the
-//! process, with the state in a SQLite file. Each process is a tokio runtime.
-//! A kill drops the runtime with no shutdown signal.
+//! process. Each process is a tokio runtime. A kill drops the runtime with no
+//! shutdown signal.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cloacina_computation_graph::{GraphError, GraphResult, InputCache};
 
-use super::*;
-use crate::computation_graph::packaging_bridge::{
+use cloacina::computation_graph::packaging_bridge::{
     BatchAccumulatorFactory, PassthroughAccumulatorFactory,
 };
-use crate::dal::unified::DAL;
-use crate::reactor::endpoints::EndpointScope;
+use cloacina::computation_graph::scheduler::{
+    AccumulatorDeclaration, ComputationGraphDeclaration, ComputationGraphScheduler,
+    ReactorDeclaration,
+};
+use cloacina::dal::unified::DAL;
+use cloacina::reactor::endpoints::{EndpointRegistry, EndpointScope};
+use cloacina::reactor::{CompiledGraphFn, InputStrategy, ReactionMode};
+
+use super::{Backend, Place, Store, on_each_backend};
 
 /// The name of the reactor of the graph: the key of its state.
 const REACTOR: &str = "batch_restart_rx";
@@ -100,7 +106,7 @@ impl Drop for Process {
 }
 
 impl Process {
-    fn start(url: &str, setup: Setup) -> Self {
+    fn start(place: &Place, setup: Setup) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -108,16 +114,14 @@ impl Process {
             .unwrap();
         let fires = Arc::new(Mutex::new(Vec::new()));
         let recorded = fires.clone();
-        let url = url.to_string();
+        let place = place.clone();
         let parts = runtime.block_on(async move {
-            let database = crate::database::Database::new(&url, "", 2);
-            database.run_migrations().await.unwrap();
-            let dal = DAL::new(database);
+            let dal = place.open().await;
             let registry = EndpointRegistry::new();
             let scheduler = ComputationGraphScheduler::with_dal(registry.clone(), dal.clone())
-                .with_limits(crate::reactor::limits::ReactorLimits {
+                .with_limits(cloacina::reactor::limits::ReactorLimits {
                     value_max_bytes: setup.value_max_bytes,
-                    ..crate::reactor::limits::ReactorLimits::OFF
+                    ..cloacina::reactor::limits::ReactorLimits::OFF
                 });
             let run = setup.run;
             let graph_fn: CompiledGraphFn = Arc::new(move |cache: InputCache| {
@@ -202,7 +206,7 @@ impl Process {
             .block_on(checkpoint.load_checkpoint(REACTOR, "batch"))
             .unwrap();
         let events: Vec<Vec<u8>> = match row {
-            Some(bytes) => crate::computation_graph::types::deserialize(&bytes).unwrap(),
+            Some(bytes) => cloacina::computation_graph::types::deserialize(&bytes).unwrap(),
             None => Vec::new(),
         };
         events
@@ -241,20 +245,16 @@ impl Process {
     }
 }
 
-fn store() -> (tempfile::TempDir, String) {
-    crate::database::test_database_file()
-}
-
 /// A batch that the graph ran does not run again after a kill or a stop.
-fn a_run_batch_does_not_run_again(setup: Setup) {
+fn a_run_batch_does_not_run_again(backend: Backend, setup: Setup) {
     for end in [Process::kill, Process::stop] {
-        a_run_batch_does_not_run_again_after(end, setup.clone());
+        a_run_batch_does_not_run_again_after(backend, end, setup.clone());
     }
 }
 
-fn a_run_batch_does_not_run_again_after(end: fn(Process), setup: Setup) {
-    let (_dir, url) = store();
-    let first = Process::start(&url, setup.clone());
+fn a_run_batch_does_not_run_again_after(backend: Backend, end: fn(Process), setup: Setup) {
+    let store = Store::new(backend);
+    let first = Process::start(&store.place, setup.clone());
     first.push("batch", 1);
     first.push("batch", 2);
     first.until("the events run", |p| p.fires().concat() == [1, 2]);
@@ -262,7 +262,7 @@ fn a_run_batch_does_not_run_again_after(end: fn(Process), setup: Setup) {
     end(first);
 
     let second = Process::start(
-        &url,
+        &store.place,
         Setup {
             flush_interval: Duration::from_millis(100),
             ..setup
@@ -277,36 +277,35 @@ fn a_run_batch_does_not_run_again_after(end: fn(Process), setup: Setup) {
     second.kill();
 }
 
-#[test]
-fn a_batch_that_the_timer_flushed_does_not_run_again() {
-    a_run_batch_does_not_run_again(Setup::by_timer(InputStrategy::Sequential));
-    a_run_batch_does_not_run_again(Setup::by_timer(InputStrategy::Latest));
+fn a_batch_that_the_timer_flushed_does_not_run_again(backend: Backend) {
+    a_run_batch_does_not_run_again(backend, Setup::by_timer(InputStrategy::Sequential));
+    a_run_batch_does_not_run_again(backend, Setup::by_timer(InputStrategy::Latest));
 }
 
 /// The same for a batch whose run failed.
-#[test]
-fn a_batch_whose_run_failed_does_not_run_again() {
+fn a_batch_whose_run_failed_does_not_run_again(backend: Backend) {
     for strategy in [InputStrategy::Sequential, InputStrategy::Latest] {
-        a_run_batch_does_not_run_again(Setup {
-            run: Run::Fails,
-            ..Setup::by_timer(strategy)
-        });
+        a_run_batch_does_not_run_again(
+            backend,
+            Setup {
+                run: Run::Fails,
+                ..Setup::by_timer(strategy)
+            },
+        );
     }
 }
 
-#[test]
-fn a_batch_that_the_size_flushed_does_not_run_again() {
-    a_run_batch_does_not_run_again(Setup::by_size(InputStrategy::Sequential, 2));
-    a_run_batch_does_not_run_again(Setup::by_size(InputStrategy::Latest, 2));
+fn a_batch_that_the_size_flushed_does_not_run_again(backend: Backend) {
+    a_run_batch_does_not_run_again(backend, Setup::by_size(InputStrategy::Sequential, 2));
+    a_run_batch_does_not_run_again(backend, Setup::by_size(InputStrategy::Latest, 2));
 }
 
 /// The events in the buffer at a stop run one time, before or after it.
-#[test]
-fn the_buffer_at_a_stop_runs_one_time() {
+fn the_buffer_at_a_stop_runs_one_time(backend: Backend) {
     for strategy in [InputStrategy::Sequential, InputStrategy::Latest] {
-        let (_dir, url) = store();
+        let store = Store::new(backend);
         let mut setup = Setup::by_size(strategy, 100);
-        let first = Process::start(&url, setup.clone());
+        let first = Process::start(&store.place, setup.clone());
         first.push("batch", 1);
         first.push("batch", 2);
         first.until("the buffer is stored", |p| p.stored() == [1, 2]);
@@ -315,7 +314,7 @@ fn the_buffer_at_a_stop_runs_one_time() {
         let mut all = fires.lock().unwrap().concat();
 
         setup.flush_interval = Duration::from_millis(100);
-        let second = Process::start(&url, setup);
+        let second = Process::start(&store.place, setup);
         second.settle();
         second.push("batch", 3);
         second.until("the next event runs", |p| p.fires().concat().contains(&3));
@@ -328,20 +327,19 @@ fn the_buffer_at_a_stop_runs_one_time() {
 
 /// A kill in the middle of a run: the batch runs again after the restart, with
 /// no new event.
-#[test]
-fn a_batch_runs_again_after_a_kill_in_its_run() {
+fn a_batch_runs_again_after_a_kill_in_its_run(backend: Backend) {
     for strategy in [InputStrategy::Sequential, InputStrategy::Latest] {
-        let (_dir, url) = store();
+        let store = Store::new(backend);
         let mut setup = Setup::by_timer(strategy);
         setup.run = Run::Hangs;
-        let first = Process::start(&url, setup.clone());
+        let first = Process::start(&store.place, setup.clone());
         first.push("batch", 1);
         first.until("the run starts", |p| !p.fires().is_empty());
         first.settle();
         first.kill();
 
         setup.run = Run::Completes;
-        let second = Process::start(&url, setup);
+        let second = Process::start(&store.place, setup);
         second.until("the batch runs again", |p| p.fires().concat().contains(&1));
         second.kill();
     }
@@ -349,19 +347,18 @@ fn a_batch_runs_again_after_a_kill_in_its_run() {
 
 /// A kill while the batch waits in the reactor: the reactor has a batch and
 /// needs one more source. The batch is there after the restart.
-#[test]
-fn a_batch_that_waits_for_one_more_source_survives_a_kill() {
+fn a_batch_that_waits_for_one_more_source_survives_a_kill(backend: Backend) {
     for strategy in [InputStrategy::Sequential, InputStrategy::Latest] {
-        let (_dir, url) = store();
+        let store = Store::new(backend);
         let mut setup = Setup::by_timer(strategy);
         setup.criteria = ReactionMode::WhenAll;
-        let first = Process::start(&url, setup.clone());
+        let first = Process::start(&store.place, setup.clone());
         first.push("batch", 1);
         first.settle();
         assert!(first.fires().is_empty());
         first.kill();
 
-        let second = Process::start(&url, setup);
+        let second = Process::start(&store.place, setup);
         second.settle();
         second.push("other", 9);
         second.until("the graph runs on both sources", |p| !p.fires().is_empty());
@@ -373,12 +370,11 @@ fn a_batch_that_waits_for_one_more_source_survives_a_kill() {
 
 /// A batch over the value limit cannot go to the reactor. It leaves the stored
 /// buffer, so it does not come back at each start.
-#[test]
-fn a_batch_that_cannot_go_leaves_the_stored_buffer() {
-    let (_dir, url) = store();
+fn a_batch_that_cannot_go_leaves_the_stored_buffer(backend: Backend) {
+    let store = Store::new(backend);
     let mut setup = Setup::by_size(InputStrategy::Sequential, 3);
     setup.value_max_bytes = 20;
-    let process = Process::start(&url, setup);
+    let process = Process::start(&store.place, setup);
     for event in [1_000_001, 1_000_002, 1_000_003] {
         process.push("batch", event);
     }
@@ -387,3 +383,13 @@ fn a_batch_that_cannot_go_leaves_the_stored_buffer() {
     assert_eq!(process.stored(), Vec::<u64>::new());
     process.kill();
 }
+
+on_each_backend!(
+    a_batch_that_the_timer_flushed_does_not_run_again,
+    a_batch_whose_run_failed_does_not_run_again,
+    a_batch_that_the_size_flushed_does_not_run_again,
+    the_buffer_at_a_stop_runs_one_time,
+    a_batch_runs_again_after_a_kill_in_its_run,
+    a_batch_that_waits_for_one_more_source_survives_a_kill,
+    a_batch_that_cannot_go_leaves_the_stored_buffer,
+);
