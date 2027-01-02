@@ -385,15 +385,16 @@ fn audit_run(
     name: &str,
     execution: &cloacina::executor::WorkflowExecution,
     priority: &cloacina_api_types::PriorityGrant,
-    lowered: bool,
+    notice: Option<&str>,
 ) {
     let mut detail = serde_json::json!({
         "execution_id": execution.execution_id.to_string(),
         "priority_asked": priority.asked,
         "priority_given": priority.given,
     });
-    if lowered {
+    if let Some(notice) = notice {
         detail["priority_lowered"] = serde_json::Value::Bool(true);
+        detail["priority_notice"] = notice.into();
     }
     audit_record::note(
         Some(tenant_id),
@@ -448,11 +449,12 @@ async fn scheduled(
     // CLOACINA-T-1045: a run that asked for more than its principal
     // may set is lowered, and that is said loudly: here in the log
     // and the audit record, and in the answer.
-    let priority_notice = if asked.is_some() {
-        priority.notice()
-    } else {
-        None
-    };
+    // CLOACINA-T-1813: so is a run that the limit of the tenant holds, also
+    // one that asks for nothing and gets less than its workflow declares.
+    let priority_notice =
+        crate::priority_authority::run_notice(&state.database, &tenant_id, priority)
+            .await
+            .or_else(|| asked.and_then(|_| priority.notice()));
     if let Some(notice) = &priority_notice {
         warn!(
             tenant = %tenant_id,
@@ -469,7 +471,7 @@ async fn scheduled(
         &name,
         &execution,
         &priority,
-        priority_notice.is_some(),
+        priority_notice.as_deref(),
     );
     mark_manual(state, &tenant_id, &execution).await;
     (

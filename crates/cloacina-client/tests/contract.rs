@@ -490,6 +490,29 @@ async fn full_rest_surface_contract() {
     assert_eq!(cleared.tenant_override, None);
     assert_eq!(cleared.effective_limit, cleared.default_max_agents);
 
+    // ---- priority limit of the tenant (CLOACINA-T-1813) ----
+    let limit = client
+        .set_tenant_priority_limit(4, None)
+        .await
+        .expect("set_tenant_priority_limit");
+    assert_eq!(limit.tenant_id, tenant);
+    assert_eq!(limit.max_priority, 4);
+    let read_limit = client
+        .get_tenant_priority_limit(None)
+        .await
+        .expect("get_tenant_priority_limit");
+    assert_eq!(read_limit, limit);
+    let refused = client.set_tenant_priority_limit(11, None).await;
+    assert!(
+        matches!(&refused, Err(e) if e.code() == Some("invalid_priority")),
+        "{refused:?}"
+    );
+    let cleared = client
+        .clear_tenant_priority_limit(None)
+        .await
+        .expect("clear_tenant_priority_limit");
+    assert_eq!(cleared.max_priority, 0);
+
     // ---- backfills (CLOACINA-T-1020) ----
     // A range in the future: the scheduler takes none of its intervals, so
     // the progress is the same on each read.

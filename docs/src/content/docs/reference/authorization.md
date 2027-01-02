@@ -26,7 +26,7 @@ This page has two tables. The first table gives the permissions of each role. Th
 | `reactors.operate` | Fire, pause and resume a reactor |  | yes | yes |  | yes |
 | `accumulators.inject` | Inject an event into an accumulator |  | yes | yes |  | yes |
 | `ops.read` | The `ops_metrics:global` stream | yes | yes | yes |  | yes |
-| `limits.read` | Read the tenant's agent limit | yes | yes | yes |  | yes |
+| `limits.read` | Read the tenant's agent limit and priority limit | yes | yes | yes |  | yes |
 | `pools.read` | Read the tenant's agent pools | yes | yes | yes |  | yes |
 | `fleet.read` | Read the tenant's fleet view | yes | yes | yes |  | yes |
 | `fleet.scale` | Provision and deprovision agents |  |  | yes |  | yes |
@@ -40,7 +40,7 @@ This page has two tables. The first table gives the permissions of each role. Th
 | `agent.act` | Act as an agent: register, heartbeat, top up one-time keys, report a result, fetch packages; the `agent:<id>` stream |  |  |  | yes | no |
 | `tenants.manage` | Create, list and delete tenants |  |  |  |  | yes |
 | `compiler.read` | Read the compiler's status |  |  |  |  | yes |
-| `limits.manage` | Set and clear a tenant's agent limit |  |  |  |  | yes |
+| `limits.manage` | Set and clear a tenant's agent limit and priority limit |  |  |  |  | yes |
 | `pools.manage` | Set and delete an agent pool |  |  |  |  | yes |
 
 #### Every route
@@ -72,6 +72,8 @@ This page has two tables. The first table gives the permissions of each role. Th
 | DELETE | `/v1/auth/keys/{key_id}` | platform | `keys.manage` | `key.revoke` |
 | POST | `/v1/tenants/{tenant_id}/limits` | platform | `limits.manage` | `limit.set` |
 | DELETE | `/v1/tenants/{tenant_id}/limits` | platform | `limits.manage` | `limit.clear` |
+| PUT | `/v1/tenants/{tenant_id}/limits/priority` | platform | `limits.manage` | `priority_limit.set` |
+| DELETE | `/v1/tenants/{tenant_id}/limits/priority` | platform | `limits.manage` | `priority_limit.clear` |
 | PUT | `/v1/tenants/{tenant_id}/pools/{pool}` | platform | `pools.manage` | `pool.set` |
 | DELETE | `/v1/tenants/{tenant_id}/pools/{pool}` | platform | `pools.manage` | `pool.delete` |
 | GET | `/v1/tenants/{tenant_id}/audit` | tenant in the path | `audit.read` | none (read) |
@@ -100,6 +102,7 @@ This page has two tables. The first table gives the permissions of each role. Th
 | POST | `/v1/tenants/{tenant_id}/fleet/deprovision` | tenant in the path | `fleet.scale` | `fleet.deprovision` |
 | GET | `/v1/agents` | caller's key | `agents.read` | none (read) |
 | GET | `/v1/tenants/{tenant_id}/limits` | tenant in the path | `limits.read` | none (read) |
+| GET | `/v1/tenants/{tenant_id}/limits/priority` | tenant in the path | `limits.read` | none (read) |
 | GET | `/v1/tenants/{tenant_id}/pools` | tenant in the path | `pools.read` | none (read) |
 | GET | `/v1/tenants/{tenant_id}/pools/{pool}` | tenant in the path | `pools.read` | none (read) |
 | GET | `/v1/tenants/{tenant_id}/fleet` | tenant in the path | `fleet.read` | none (read) |

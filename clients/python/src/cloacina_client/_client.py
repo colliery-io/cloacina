@@ -102,14 +102,17 @@ from ._generated.api.secrets import (
     rotate_secret,
 )
 from ._generated.api.tenants import (
+    clear_tenant_priority_limit,
     create_tenant,
     delete_package_source,
-    get_tenants_file,
+    get_tenant_priority_limit,
     get_tenant_settings,
+    get_tenants_file,
     list_package_sources,
     list_tenants,
     remove_tenant,
     set_package_source,
+    set_tenant_priority_limit,
     update_tenant_settings,
 )
 from ._generated.api.triggers import (
@@ -160,6 +163,7 @@ from ._generated.models import (
     RotateSecretRequestFields,
     SetAgentLimitRequest,
     SetPackageSourceRequest,
+    SetTenantPriorityLimitRequest,
     UpdateKeyRequest,
     UpdateTenantSettingsRequest,
 )
@@ -1163,6 +1167,38 @@ class Client(_Base):
             )
         )
 
+    def get_tenant_priority_limit(self, tenant: str | None = None):
+        """The best priority that the work of the tenant can have; 0 is no limit."""
+        return _unwrap(
+            get_tenant_priority_limit.sync_detailed(
+                self.tenant_segment(tenant), client=self._gen
+            )
+        )
+
+    def set_tenant_priority_limit(self, max_priority: int, tenant: str | None = None):
+        """Set the best priority that the work of the tenant can have, 0 to 10.
+
+        Needs a platform admin key.
+        """
+        return _unwrap(
+            set_tenant_priority_limit.sync_detailed(
+                self.tenant_segment(tenant),
+                client=self._gen,
+                body=SetTenantPriorityLimitRequest(max_priority=max_priority),
+            )
+        )
+
+    def clear_tenant_priority_limit(self, tenant: str | None = None):
+        """Clear the priority limit of the tenant.
+
+        Needs a platform admin key.
+        """
+        return _unwrap(
+            clear_tenant_priority_limit.sync_detailed(
+                self.tenant_segment(tenant), client=self._gen
+            )
+        )
+
     # ---- tenant settings ----
 
     def get_tenant_settings(self, tenant: str | None = None):
@@ -1588,6 +1624,38 @@ class AsyncClient(_Base):
         """
         return _unwrap(
             await clear_tenant_limit.asyncio_detailed(
+                self.tenant_segment(tenant), client=self._gen
+            )
+        )
+
+    async def get_tenant_priority_limit(self, tenant: str | None = None):
+        """The best priority that the work of the tenant can have; 0 is no limit."""
+        return _unwrap(
+            await get_tenant_priority_limit.asyncio_detailed(
+                self.tenant_segment(tenant), client=self._gen
+            )
+        )
+
+    async def set_tenant_priority_limit(self, max_priority: int, tenant: str | None = None):
+        """Set the best priority that the work of the tenant can have, 0 to 10.
+
+        Needs a platform admin key.
+        """
+        return _unwrap(
+            await set_tenant_priority_limit.asyncio_detailed(
+                self.tenant_segment(tenant),
+                client=self._gen,
+                body=SetTenantPriorityLimitRequest(max_priority=max_priority),
+            )
+        )
+
+    async def clear_tenant_priority_limit(self, tenant: str | None = None):
+        """Clear the priority limit of the tenant.
+
+        Needs a platform admin key.
+        """
+        return _unwrap(
+            await clear_tenant_priority_limit.asyncio_detailed(
                 self.tenant_segment(tenant), client=self._gen
             )
         )

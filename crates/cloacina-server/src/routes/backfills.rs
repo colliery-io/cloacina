@@ -424,6 +424,7 @@ async fn create_backfill_inner(
         detail["priority_given"] = grant.given.into();
         if grant.is_held() {
             detail["priority_lowered"] = true.into();
+            detail["priority_notice"] = summary.priority_notice.clone().into();
         }
     }
     let event = AuditEvent::ok(audit_record::actions::BACKFILL_CREATE, &summary.id);

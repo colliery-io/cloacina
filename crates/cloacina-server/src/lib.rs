@@ -1031,6 +1031,19 @@ fn registered_routes(
             "/tenants/{tenant_id}/limits",
             crate::routes::limits::clear_tenant_limit,
         )
+        // CLOACINA-T-1813: the best priority that the work of a tenant can have.
+        .put(
+            "/tenants/{tenant_id}/limits/priority",
+            crate::routes::limits::set_tenant_priority_limit,
+        )
+        .get(
+            "/tenants/{tenant_id}/limits/priority",
+            crate::routes::limits::get_tenant_priority_limit,
+        )
+        .delete(
+            "/tenants/{tenant_id}/limits/priority",
+            crate::routes::limits::clear_tenant_priority_limit,
+        )
         // CLOACINA-T-1021: agent pools (settings and size of each pool of a tenant).
         .get(
             "/tenants/{tenant_id}/pools",

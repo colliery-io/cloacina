@@ -650,8 +650,8 @@ fn the_table_is_sound_and_every_permission_has_a_route() {
     // CLOACINA-T-1515; the public sign-in methods route of
     // CLOACINA-T-1522; the version detail of CLOACINA-T-1576; the
     // memberships route of CLOACINA-T-1598; `POST /v1/agent/key` of
-    // CLOACINA-T-1488.
-    assert_eq!(table.len(), 112);
+    // CLOACINA-T-1488; the three priority limit routes of CLOACINA-T-1813.
+    assert_eq!(table.len(), 115);
     for permission in Permission::ALL {
         let by_row = table
             .rows()
@@ -846,8 +846,9 @@ fn every_route_that_changes_state_names_its_audit_row() {
     // (CLOACINA-T-1166); the settings of a tenant (CLOACINA-T-1372); the
     // set and the removal of a package source (CLOACINA-T-1483); the
     // memberships of a login (CLOACINA-T-1598); the renewal of an agent key
-    // (CLOACINA-T-1488).
-    assert_eq!(audited, 49);
+    // (CLOACINA-T-1488); the set and the clear of a priority limit
+    // (CLOACINA-T-1813).
+    assert_eq!(audited, 51);
     unaudited.sort();
     assert_eq!(
         unaudited,

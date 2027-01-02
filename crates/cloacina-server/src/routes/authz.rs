@@ -86,7 +86,7 @@ pub enum Permission {
     AccumulatorsInject,
     /// `ops.read`: the `ops_metrics:global` stream.
     OpsRead,
-    /// `limits.read`: read the agent limit of the tenant.
+    /// `limits.read`: read the agent limit and the priority limit of the tenant.
     LimitsRead,
     /// `pools.read`: read the agent pools of the tenant.
     PoolsRead,
@@ -114,7 +114,8 @@ pub enum Permission {
     TenantsManage,
     /// `compiler.read`: read the status of the compiler.
     CompilerRead,
-    /// `limits.manage`: set and clear the agent limit of a tenant.
+    /// `limits.manage`: set and clear the agent limit and the priority limit of
+    /// a tenant.
     LimitsManage,
     /// `pools.manage`: set and delete an agent pool.
     PoolsManage,
@@ -232,7 +233,7 @@ impl Permission {
             Permission::ReactorsOperate => "Fire, pause and resume a reactor",
             Permission::AccumulatorsInject => "Inject an event into an accumulator",
             Permission::OpsRead => "The `ops_metrics:global` stream",
-            Permission::LimitsRead => "Read the tenant's agent limit",
+            Permission::LimitsRead => "Read the tenant's agent limit and priority limit",
             Permission::PoolsRead => "Read the tenant's agent pools",
             Permission::FleetRead => "Read the tenant's fleet view",
             Permission::FleetScale => "Provision and deprovision agents",
@@ -252,7 +253,7 @@ impl Permission {
             }
             Permission::TenantsManage => "Create, list and delete tenants",
             Permission::CompilerRead => "Read the compiler's status",
-            Permission::LimitsManage => "Set and clear a tenant's agent limit",
+            Permission::LimitsManage => "Set and clear a tenant's agent limit and priority limit",
             Permission::PoolsManage => "Set and delete an agent pool",
         }
     }
@@ -998,6 +999,20 @@ pub fn build_authz_table() -> AuthzTable {
     );
     t.add(
         put.clone(),
+        "/v1/tenants/{tenant_id}/limits/priority",
+        Row::platform(P::LimitsManage)
+            .audit(a::PRIORITY_LIMIT_SET, Some("tenant_id"))
+            .audit_refusals(),
+    );
+    t.add(
+        delete.clone(),
+        "/v1/tenants/{tenant_id}/limits/priority",
+        Row::platform(P::LimitsManage)
+            .audit(a::PRIORITY_LIMIT_CLEAR, Some("tenant_id"))
+            .audit_refusals(),
+    );
+    t.add(
+        put.clone(),
         "/v1/tenants/{tenant_id}/pools/{pool}",
         Row::platform(P::PoolsManage)
             .audit(a::POOL_SET, Some("pool"))
@@ -1177,6 +1192,11 @@ pub fn build_authz_table() -> AuthzTable {
     t.add(
         get.clone(),
         "/v1/tenants/{tenant_id}/limits",
+        Row::tenant(P::LimitsRead),
+    );
+    t.add(
+        get.clone(),
+        "/v1/tenants/{tenant_id}/limits/priority",
         Row::tenant(P::LimitsRead),
     );
     t.add(

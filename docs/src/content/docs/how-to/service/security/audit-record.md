@@ -48,11 +48,11 @@ The route of each action is in [Authorization](../../../../reference/authorizati
 | `package.activate` | package name | `version`, `package_id` |
 | `workflow.pause` | name as given | `package_id` |
 | `workflow.resume` | name as given | `package_id` |
-| `workflow.run` | workflow name | `execution_id` |
+| `workflow.run` | workflow name | `execution_id`, `priority_asked`, `priority_given`; when the server held the priority, `priority_lowered` and `priority_notice` |
 | `trigger.pause` | name as given | `schedule_id` |
 | `trigger.resume` | name as given | `schedule_id` |
-| `trigger.fire` | trigger name | `execution_ids` |
-| `instance.create` | instance name | `workflow`, `schedule_id`; with a priority, `priority_asked`, `priority_given`, and `priority_lowered` when it was held |
+| `trigger.fire` | trigger name | `execution_ids`; when the limit of the tenant held an execution, `priority_lowered`, and `priority_notices` with the sentence for each workflow |
+| `instance.create` | instance name | `workflow`, `schedule_id`; with a priority, `priority_asked`, `priority_given`, and `priority_lowered` and `priority_notice` when it was held |
 | `instance.delete` | instance name | `workflow` |
 | `backfill.create` | backfill id | `workflow`, `start`, `end`, `intervals`; with a priority, as `instance.create` |
 | `backfill.cancel` | backfill id | `workflow`, `was_enabled`, `remaining` |
@@ -80,6 +80,8 @@ The route of each action is in [Authorization](../../../../reference/authorizati
 | `fleet.deprovision` | tenant name | `desired_count` |
 | `limit.set` | tenant name | `max_agents` |
 | `limit.clear` | tenant name | — |
+| `priority_limit.set` | tenant name | `max_priority` |
+| `priority_limit.clear` | tenant name | — |
 | `pool.set` | pool name | `settings` (the names of the settings given, not their values) |
 | `pool.delete` | pool name | — |
 | `account.create` | account id | `username`, `role` |
@@ -108,13 +110,13 @@ These rows have the actor `server` and no route:
 - **`secret.refused`** (`denied`): the server refused a secret that the package of a task does not declare. `detail` has `package`, `version`, `task`, `workflow_execution_id`, `task_execution_id`, `path` (`fleet` or `in_process`) and `reason`. An agent that refuses a name writes no row.
 - **`package.signer_revoked`** (`denied`): with `--require-signatures`, a revoke of a trusted key made the server refuse a package version (see [Require signed packages](../../require-signed-packages/#how-the-server-checks-a-package-at-load)). The replica that refused it writes one row. `detail` has `package`, `version`, `fingerprint`, `code` (`revoked_signer` or `untrusted_signer`) and `cancelled_runs`. `cancelled_runs` is `null` when the cancel of the executions failed: they are open, and the server tries again on its next pass.
 - **`package.revoked_runs_cancelled`** (`ok`): the server cancelled executions of a package version after a revoke, and the row of the refusal does not count them. This occurs after a cancel that failed, and when a second replica cancels executions. `detail` has the same fields as `package.signer_revoked`.
-- **`priority.held`** (`ok`): the given priority of a package or a schedule changed after its last execution. The next execution start writes one row for each change. `actor_identity` is who published the package or created the schedule (`key:<id>`, `oidc:<issuer>:<sub>` or `local:<account_id>`). `detail` has `workflow`, `set_by`, `set_by_role`, `priority_asked`, `priority_given` and `priority_lowered`.
+- **`priority.held`** (`ok`): the given priority of a package or a schedule changed after its last execution. The next execution start writes one row for each change. `actor_identity` is who published the package or created the schedule (`key:<id>`, `oidc:<issuer>:<sub>` or `local:<account_id>`). `detail` has `workflow`, `set_by`, `set_by_role`, `priority_asked`, `priority_given`, `priority_lowered` and `tenant_limit`, the limit of the tenant (0 is no limit).
 
 - **`tenant.create`**, **`tenant.adopt`**, **`tenant.update`** (`ok`): the
   apply of the [tenants file](../../../../reference/http-api/#the-tenants-file)
   made a tenant, adopted a tenant that exists, or changed a declared tenant.
   `detail` has `fields`: the names of the fields that changed
-  (`max_agents`, `refuse_dirty_packages`, `pools.<pool>` for a new pool,
+  (`max_agents`, `refuse_dirty_packages`, `max_priority`, `pools.<pool>` for a new pool,
   `pools.<pool>.<setting>`), never a value. A `tenant.create` row of the file
   also has `source: "tenants_file"`.
 - **`tenant.undeclare`** (`ok`): the tenants file no longer lists the tenant

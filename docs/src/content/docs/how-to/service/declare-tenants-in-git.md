@@ -5,11 +5,12 @@ sidebar:
   order: 26
 ---
 
-`cloacina-server` can read a **tenants file**. The file declares the tenants,
-their agent limit, their `refuse_dirty_packages` setting, their agent pools
-with the pool Secrets, their workflow secrets and their members. The server
-makes the database match the file. You keep the file in git, and a change of
-the file is a commit. For each field, see the
+`cloacina-server` can read a **tenants file**. The file declares the tenants
+with their agent limit, their priority limit and their `refuse_dirty_packages`
+setting. It also declares their agent pools with the pool Secrets, their
+workflow secrets and their members. The server makes the database match the
+file. You keep the file in git, and a change of the file is a commit. For each
+field, see the
 [Tenants File reference](../../../reference/tenants-file/).
 
 ## Prerequisites
@@ -165,9 +166,11 @@ A tenant can exist already, made with `cloacinactl tenant create` or
 `POST /v1/tenants`. When the file names it, the server **adopts** it:
 
 - The values of the file replace the stored values: the agent limit, the
-  setting `refuse_dirty_packages`, and each pool of the file.
-- An absent `max_agents` clears the limit of the tenant. An absent
-  `refuse_dirty_packages` is `false`.
+  priority limit, the setting `refuse_dirty_packages`, and each pool of the
+  file.
+- An absent `max_agents` clears the agent limit of the tenant. An absent
+  `max_priority` clears its priority limit. An absent `refuse_dirty_packages`
+  is `false`.
 - A pool that the tenant has and the file does not list stays, with its
   agents. The status lists it as `undeclared`, and the API can change it.
 - The audit row `tenant.adopt`, of the actor `server`, names each field that
@@ -218,6 +221,7 @@ refusal too.
 | `cloacinactl tenant create`, `POST /v1/tenants` | the file declares the name |
 | `cloacinactl tenant delete`, `DELETE /v1/tenants/{schema_name}` | the file declares the tenant |
 | The agent limit, `POST` and `DELETE /v1/tenants/{tenant_id}/limits` | the file declares the tenant |
+| `cloacinactl tenant priority-limit set` and `clear`, `PUT` and `DELETE /v1/tenants/{tenant_id}/limits/priority` | the file declares the tenant |
 | The settings, `PATCH /v1/tenants/{tenant_id}/settings` | the file declares the tenant |
 | `cloacinactl tenant pool set`, `PUT .../pools/{pool}` | the file declares the pool, or the file declares the tenant and the pool is new |
 | `cloacinactl tenant pool delete`, `DELETE .../pools/{pool}` | the file declares the pool |

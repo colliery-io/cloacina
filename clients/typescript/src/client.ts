@@ -1182,6 +1182,49 @@ export class CloacinaClient {
     );
   }
 
+  /**
+   * The best priority that the work of the tenant can have, 0 to 10. 0 is no
+   * limit.
+   */
+  async getTenantPriorityLimit(
+    tenant?: string,
+  ): Promise<schemas["TenantPriorityLimitInfo"]> {
+    return unwrap(
+      await this.api.GET("/v1/tenants/{tenant_id}/limits/priority", {
+        params: { path: { tenant_id: this.#tenant(tenant) } },
+      }),
+    );
+  }
+
+  /**
+   * Set the best priority that the work of the tenant can have, 0 to 10.
+   * Needs a platform admin key.
+   */
+  async setTenantPriorityLimit(
+    maxPriority: number,
+    tenant?: string,
+  ): Promise<schemas["TenantPriorityLimitInfo"]> {
+    return unwrap(
+      await this.api.PUT("/v1/tenants/{tenant_id}/limits/priority", {
+        params: { path: { tenant_id: this.#tenant(tenant) } },
+        body: { max_priority: maxPriority },
+      }),
+    );
+  }
+
+  /**
+   * Clear the priority limit of the tenant. Needs a platform admin key.
+   */
+  async clearTenantPriorityLimit(
+    tenant?: string,
+  ): Promise<schemas["TenantPriorityLimitInfo"]> {
+    return unwrap(
+      await this.api.DELETE("/v1/tenants/{tenant_id}/limits/priority", {
+        params: { path: { tenant_id: this.#tenant(tenant) } },
+      }),
+    );
+  }
+
   // ---- tenant settings ----
 
   /**

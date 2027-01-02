@@ -397,6 +397,7 @@ pub async fn create_instance(
                 detail["priority_given"] = grant.given.into();
                 if grant.is_held() {
                     detail["priority_lowered"] = true.into();
+                    detail["priority_notice"] = summary.priority_notice.clone().into();
                 }
             }
             let event = AuditEvent::ok(audit_record::actions::INSTANCE_CREATE, &body.instance_name);

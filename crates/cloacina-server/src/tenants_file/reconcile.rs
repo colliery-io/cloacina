@@ -23,7 +23,7 @@
 //!   `provision_tenant`, the steps of `POST /v1/tenants`.
 //! - The pass adopts a tenant that exists and that no file declares. The
 //!   file wins: its values replace the stored ones.
-//! - The pass writes the agent limit, `refuse_dirty_packages` and each pool
+//! - The pass writes the agent limit, `refuse_dirty_packages`, `max_priority` and each pool
 //!   as the API writes them. It uses the DAL calls of `routes/limits.rs`
 //!   and `routes/tenant_settings.rs`, and `store_pool` of
 //!   `PUT .../pools/{pool}`. It does not write a value that is the same, so
@@ -494,6 +494,18 @@ async fn apply_limit_and_settings(
             .await
             .map_err(|e| format!("settings not written: {e}"))?;
         fields.push("refuse_dirty_packages".to_string());
+    }
+
+    // The priority limit: as `PUT`/`DELETE .../limits/priority`.
+    let max_priority = entry
+        .max_priority
+        .unwrap_or(cloacina_api_types::HIGHEST_PRIORITY);
+    if stored.max_priority != max_priority {
+        dal.tenant_settings()
+            .set_max_priority(name, max_priority)
+            .await
+            .map_err(|e| format!("priority limit not written: {e}"))?;
+        fields.push("max_priority".to_string());
     }
     Ok(())
 }

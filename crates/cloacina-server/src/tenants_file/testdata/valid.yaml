@@ -5,6 +5,7 @@ tenants:
   - name: payments
     max_agents: 6
     refuse_dirty_packages: true
+    max_priority: 3
     pools:
       default:
         cpu_request: 500m

@@ -25,7 +25,7 @@ use cloacina::dal::DAL;
 use cloacina::database::universal_types::UniversalUuid;
 
 /// A task that does nothing.
-struct Noop;
+pub(super) struct Noop;
 
 #[async_trait::async_trait]
 impl cloacina::Task for Noop {

@@ -122,6 +122,8 @@ struct RawTenant {
     #[serde(default)]
     refuse_dirty_packages: Option<bool>,
     #[serde(default)]
+    max_priority: Option<u8>,
+    #[serde(default)]
     pools: BTreeMap<String, Value>,
     #[serde(default)]
     workflow_secrets: Vec<Value>,
@@ -280,6 +282,15 @@ fn check_tenant(
     errors: &mut Vec<FileError>,
 ) -> TenantEntry {
     let name = raw.name.as_str();
+    if let Some(limit) = raw.max_priority
+        && let Err(e) = cloacina_api_types::validate_priority(i64::from(limit))
+    {
+        errors.push(FileError::of_tenant(
+            path,
+            Some(name),
+            format!("max_priority: {e}"),
+        ));
+    }
     let mut pools: Vec<(String, AgentPoolSettings)> = Vec::with_capacity(raw.pools.len());
     for (pool, value) in raw.pools {
         let pool_path = format!("{path}.pools.{pool}");
@@ -337,6 +348,7 @@ fn check_tenant(
         name: raw.name,
         max_agents: raw.max_agents,
         refuse_dirty_packages: raw.refuse_dirty_packages,
+        max_priority: raw.max_priority,
         pools: pools.into_iter().collect(),
         workflow_secrets: secrets,
         members,

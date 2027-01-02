@@ -360,8 +360,8 @@ fn describe_fleet_metrics() {
     metrics::describe_counter!(
         "cloacina_priority_held_total",
         "Runs that started at a lower priority than the one asked for, \
-         because who asked may not set that priority, by tenant \
-         (CLOACINA-T-1045)."
+         because the limit of the tenant or of who asked does not allow \
+         that priority, by tenant (CLOACINA-T-1045, CLOACINA-T-1813)."
     );
     metrics::describe_counter!(
         "cloacina_reactor_predicate_errors_total",

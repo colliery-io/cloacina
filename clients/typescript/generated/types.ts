@@ -1212,6 +1212,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tenants/{tenant_id}/limits/priority": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the priority limit of a tenant
+         * @description The best priority that the work of the tenant can have, 0 to 10. 0 is no limit. A tenant with no setting has 0.
+         */
+        get: operations["get_tenant_priority_limit"];
+        /**
+         * Set the priority limit of a tenant
+         * @description Sets the best priority that the work of the tenant can have, 0 to 10. 0 is the best priority, so 0 is no limit. A run that asks for a better priority runs at the limit.
+         */
+        put: operations["set_tenant_priority_limit"];
+        post?: never;
+        /**
+         * Clear the priority limit of a tenant
+         * @description Removes the limit: the work of the tenant can have each priority.
+         */
+        delete: operations["clear_tenant_priority_limit"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tenants/{tenant_id}/package-sources": {
         parameters: {
             query?: never;
@@ -3152,6 +3180,11 @@ export interface components {
         FiredExecution: {
             /** @description The UUID of the execution that the fire started. */
             execution_id: string;
+            /**
+             * @description The sentence when the priority limit of the tenant holds the execution
+             *     (CLOACINA-T-1813). An older server does not send the field.
+             */
+            priority_notice?: string | null;
             /** @description The name of the workflow that the fire started. */
             workflow_name: string;
         };
@@ -4459,6 +4492,15 @@ export interface components {
             /** @description The user name of a `git_https` or `python_index` source. */
             username?: string | null;
         };
+        /** @description Request body for `PUT /tenants/{tenant_id}/limits/priority`. */
+        SetTenantPriorityLimitRequest: {
+            /**
+             * Format: int32
+             * @description The best priority that the work of the tenant can have, 0 to 10. 0 is
+             *     no limit.
+             */
+            max_priority: number;
+        };
         /** @description One stored context. */
         StoredContext: {
             /**
@@ -5077,6 +5119,20 @@ export interface components {
              *     number of rows in this page.
              */
             total: number;
+        };
+        /**
+         * @description The priority limit of a tenant: `GET`, `PUT` and
+         *     `DELETE /tenants/{tenant_id}/limits/priority` (CLOACINA-T-1813).
+         */
+        TenantPriorityLimitInfo: {
+            /**
+             * Format: int32
+             * @description The best priority that the work of the tenant can have, 0 to 10. 0 is
+             *     the best priority, so 0 is no limit.
+             */
+            max_priority: number;
+            /** @description The tenant of the limit. */
+            tenant_id: string;
         };
         /** @description `DELETE /tenants/{schema_name}` response: the report of the teardown. */
         TenantRemovedResponse: {
@@ -9791,6 +9847,196 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TenantAgentLimitInfo"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The tenants file declares the tenant. Platform admins are refused too. Codes: `declared_in_tenants_file`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_tenant_priority_limit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The priority limit of the tenant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantPriorityLimitInfo"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_tenant_priority_limit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetTenantPriorityLimitRequest"];
+            };
+        };
+        responses: {
+            /** @description Limit stored; returns the limit of the tenant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantPriorityLimitInfo"];
+                };
+            };
+            /** @description The body is not valid JSON, or the priority is not 0 to 10. Codes: `invalid_request`, `invalid_priority`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The tenants file declares the tenant. Platform admins are refused too. Codes: `declared_in_tenants_file`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    clear_tenant_priority_limit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Limit cleared; returns the limit of the tenant, which is 0 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantPriorityLimitInfo"];
                 };
             };
             /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */

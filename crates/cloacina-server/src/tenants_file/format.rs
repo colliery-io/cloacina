@@ -71,6 +71,11 @@ pub struct TenantEntry {
     /// (`PATCH /v1/tenants/{tenant_id}/settings`). Absent: `false`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuse_dirty_packages: Option<bool>,
+    /// The best priority that the work of the tenant can have, 0 to 10
+    /// (`PUT /v1/tenants/{tenant_id}/limits/priority`). 0, or absent: no
+    /// limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_priority: Option<u8>,
     /// The pools, by name. The body of each is the body of
     /// `PUT /v1/tenants/{tenant_id}/pools/{pool}`. `default` may be absent:
     /// then it runs on the server-wide defaults.

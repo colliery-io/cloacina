@@ -545,7 +545,7 @@ Sends a `.cloacina` archive as a multipart POST to
   its build waits or runs gives the same package ID.
 - The server holds the executions of the package to the
   [priority](../../explanation/priority/#the-limit-of-a-publisher-and-of-a-creator)
-  limit of the uploader. When the limit is not 0, `package upload` and
+  limit of the uploader and of the tenant. When the stricter one is not 0, `package upload` and
   `package publish` print the `priority_notice` of the answer on stderr as
   `warning: …`.
 - The warning is not an error: the upload succeeded. A key of the role
@@ -705,6 +705,10 @@ role.
   `tenant settings set <tenant> --refuse-dirty-packages true|false` sets a
   setting; a setting that you do not give keeps its value. A tenant admin of
   the tenant, or a platform admin, reads and sets them.
+- `tenant priority-limit set <tenant> <n>` sets the best priority that the work
+  of a tenant can have, from 0 (no limit) to 10. `clear <tenant>` removes the
+  [limit](../http-api/#the-priority-limit-of-a-tenant). A platform admin sets
+  and clears it. `get <tenant>` shows it, for each member of the tenant.
 - `tenant package-source list|set|remove <tenant>` reads and sets the
   [package sources of the tenant](../http-api/#package-sources).
   `set <tenant> <name> --kind git-https|git-ssh|cargo-registry|python-index`

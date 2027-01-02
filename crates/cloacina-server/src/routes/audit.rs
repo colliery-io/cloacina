@@ -148,6 +148,10 @@ pub mod actions {
     pub const LIMIT_SET: Action = action("limit.set", "limit");
     /// The clear of the agent limit of a tenant.
     pub const LIMIT_CLEAR: Action = action("limit.clear", "limit");
+    /// The set of the priority limit of a tenant.
+    pub const PRIORITY_LIMIT_SET: Action = action("priority_limit.set", "limit");
+    /// The clear of the priority limit of a tenant.
+    pub const PRIORITY_LIMIT_CLEAR: Action = action("priority_limit.clear", "limit");
     /// The creation or change of a pool.
     pub const POOL_SET: Action = action("pool.set", "pool");
     /// The removal of a pool.

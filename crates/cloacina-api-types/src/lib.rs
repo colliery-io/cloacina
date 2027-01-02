@@ -122,8 +122,9 @@ pub use secrets::{
     SecretDeletedResponse, SecretMetadataResponse,
 };
 pub use tenants::{
-    CreateTenantRequest, ManagedBy, TenantCreatedResponse, TenantRemovedResponse,
-    TenantSettingsInfo, TenantSummary, UpdateTenantSettingsRequest,
+    CreateTenantRequest, ManagedBy, SetTenantPriorityLimitRequest, TenantCreatedResponse,
+    TenantPriorityLimitInfo, TenantRemovedResponse, TenantSettingsInfo, TenantSummary,
+    UpdateTenantSettingsRequest,
 };
 pub use tenants_file::{TenantDeclarationInfo, TenantsFileStatus};
 pub use triggers::{

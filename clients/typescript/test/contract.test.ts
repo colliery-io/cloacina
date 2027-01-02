@@ -308,6 +308,16 @@ describe.skipIf(!RUN)("TS SDK live-server contract", () => {
     expect(cleared.effective_limit).toBe(cleared.default_max_agents);
   });
 
+  it("priority limit: set → read → refuse 11 → clear", async () => {
+    const limit = await client.setTenantPriorityLimit(4);
+    expect(limit).toEqual({ tenant_id: TENANT, max_priority: 4 });
+    expect((await client.getTenantPriorityLimit()).max_priority).toBe(4);
+    const refused = await client.setTenantPriorityLimit(11).catch((e) => e);
+    expect(refused).toBeInstanceOf(CloacinaApiError);
+    expect((refused as CloacinaApiError).code).toBe("invalid_priority");
+    expect((await client.clearTenantPriorityLimit()).max_priority).toBe(0);
+  });
+
   // ---- backfills (CLOACINA-T-1020) ----
 
   it("backfill lifecycle: create → list → inspect → retry (409) → cancel", async () => {

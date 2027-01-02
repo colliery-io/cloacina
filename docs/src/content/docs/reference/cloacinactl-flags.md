@@ -549,7 +549,7 @@ Audit rows, newest first. Reads the tenant of the profile (tenant admin key); `-
 
 Tenant — create/list/delete tenants (admin key).
 
-Commands: [`create`](#cloacinactl-tenant-create), [`list`](#cloacinactl-tenant-list), [`delete`](#cloacinactl-tenant-delete), [`pool`](#cloacinactl-tenant-pool), [`settings`](#cloacinactl-tenant-settings), [`package-source`](#cloacinactl-tenant-package-source).
+Commands: [`create`](#cloacinactl-tenant-create), [`list`](#cloacinactl-tenant-list), [`delete`](#cloacinactl-tenant-delete), [`pool`](#cloacinactl-tenant-pool), [`settings`](#cloacinactl-tenant-settings), [`priority-limit`](#cloacinactl-tenant-priority-limit), [`package-source`](#cloacinactl-tenant-package-source).
 
 ## cloacinactl tenant create
 
@@ -653,6 +653,37 @@ Set the settings that are given; the others keep their value.
 |------|----------------------|---------|-------------|
 | <a id="cloacinactl-tenant-settings-set-tenant"></a>`<TENANT>` | — | — | Required. |
 | <a id="cloacinactl-tenant-settings-set--refuse-dirty-packages"></a>`--refuse-dirty-packages <BOOL>` | — | — | Refuse an upload of a package packed from a working tree with changes that were not committed (`[metadata] source` with `dirty = true`): `400 dirty_package`. Default false.<br><br>Values: `true`, `false`. |
+
+## cloacinactl tenant priority-limit
+
+The priority limit of a tenant: the best priority that its work can have. A platform admin sets it. Each member of the tenant can read it.
+
+Commands: [`get`](#cloacinactl-tenant-priority-limit-get), [`set`](#cloacinactl-tenant-priority-limit-set), [`clear`](#cloacinactl-tenant-priority-limit-clear).
+
+## cloacinactl tenant priority-limit get
+
+Show the priority limit of a tenant. 0 is no limit.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacinactl-tenant-priority-limit-get-tenant"></a>`<TENANT>` | — | — | Required. |
+
+## cloacinactl tenant priority-limit set
+
+Set the best priority that the work of a tenant can have. A run that asks for a better priority runs at the limit.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacinactl-tenant-priority-limit-set-tenant"></a>`<TENANT>` | — | — | Required. |
+| <a id="cloacinactl-tenant-priority-limit-set-limit"></a>`<LIMIT>` | — | — | The limit, from 0 (the best priority, no limit) to 10 (the worst).<br><br>Required. |
+
+## cloacinactl tenant priority-limit clear
+
+Remove the priority limit of a tenant.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacinactl-tenant-priority-limit-clear-tenant"></a>`<TENANT>` | — | — | Required. |
 
 ## cloacinactl tenant package-source
 
