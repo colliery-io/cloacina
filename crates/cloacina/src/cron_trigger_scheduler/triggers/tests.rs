@@ -1591,12 +1591,8 @@ mod trigger_cursor {
             )
             .await
             .expect("package row");
-        let registry = registry(h);
-        registry.claim_next_build().await.expect("claim");
-        registry
-            .mark_build_success(id, Vec::new())
-            .await
-            .expect("built");
+        let built = "UPDATE workflow_packages SET build_status = 'success'";
+        sql(h, format!("{built} WHERE package_name = '{name}'")).await;
         id
     }
 

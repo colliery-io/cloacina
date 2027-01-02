@@ -194,6 +194,24 @@ pub(crate) struct CompilerSettingArgs {
     /// `[compiler].extra_ca_bundle`.
     #[arg(long, env = "CLOACINA_EXTRA_CA_BUNDLE", value_name = "PATH")]
     pub(crate) extra_ca_bundle: Option<String>,
+
+    // CLOACINA-T-1781.
+    /// Build only packages with the signature of a trusted author, and sign
+    /// each build. Give the compiler the same value as the server. Or
+    /// `[compiler].require_signatures = true`.
+    #[arg(long, env = "CLOACINA_REQUIRE_SIGNATURES")]
+    pub(crate) require_signatures: bool,
+
+    /// The verification org of the server: the trusted keys of this owner count
+    /// for the packages of each tenant. Give the compiler the same value as the
+    /// server. Overrides `[compiler].verification_org_id`.
+    #[arg(long, env = "CLOACINA_VERIFICATION_ORG_ID", value_name = "UUID")]
+    pub(crate) verification_org_id: Option<String>,
+
+    /// A file with the builder key of the tenant, as `cloacina-server
+    /// builder-key export` writes it. Overrides `[compiler].builder_key_file`.
+    #[arg(long, env = "CLOACINA_BUILDER_KEY_FILE", value_name = "PATH")]
+    pub(crate) builder_key_file: Option<String>,
 }
 
 /// What `compiler start` adds to the `cloacina-compiler` command for the
@@ -329,6 +347,15 @@ pub(crate) fn forwarded_compiler_settings(
         "--extra-ca-bundle",
         text(&cli.extra_ca_bundle, &config.extra_ca_bundle),
     );
+    // CLOACINA-T-1781.
+    arg(
+        "--verification-org-id",
+        text(&cli.verification_org_id, &config.verification_org_id),
+    );
+    arg(
+        "--builder-key-file",
+        text(&cli.builder_key_file, &config.builder_key_file),
+    );
     // `--flag=value`: one argument for each cargo flag.
     for flag in &cargo_flags {
         out.args.push(format!("--cargo-flag={flag}"));
@@ -339,6 +366,9 @@ pub(crate) fn forwarded_compiler_settings(
 
     if cli.python_offline || config.python_offline == Some(true) {
         out.args.push("--python-offline".to_string());
+    }
+    if cli.require_signatures || config.require_signatures == Some(true) {
+        out.args.push("--require-signatures".to_string());
     }
 
     // The index URL can hold a password: an env var of the compiler process,
@@ -595,6 +625,9 @@ build_rlimit_files = 2048
 build_rlimit_procs = 512
 log_retention_days = 7
 extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
+verification_org_id = "6f1c2a7e-3b9d-4c55-9e0a-2d4b8f1e7a60"
+builder_key_file = "/etc/cloacina/builder-key"
+require_signatures = true
 "#;
 
     /// CLOACINA-T-1124: `compiler start` passes each of the other compiler keys
@@ -633,8 +666,13 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
                 "7",
                 "--extra-ca-bundle",
                 "/etc/cloacina/extra-ca/ca-bundle.pem",
+                "--verification-org-id",
+                "6f1c2a7e-3b9d-4c55-9e0a-2d4b8f1e7a60",
+                "--builder-key-file",
+                "/etc/cloacina/builder-key",
                 "--cargo-flag=--features",
                 "--cargo-flag=fast",
+                "--require-signatures",
             ]
         );
         assert!(forwarded.env.is_empty());

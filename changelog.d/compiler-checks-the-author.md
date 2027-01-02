@@ -18,7 +18,8 @@
 
 - **New compiler flags: `--require-signatures`, `--verification-org-id` and
   `--builder-key-file`** (CLOACINA-T-1781). Give the compiler the same
-  signature settings as the server. The Helm chart and the builds of the server
+  signature settings as the server. `cloacinactl compiler start` takes them too,
+  as flags or as keys of `[compiler]`. The Helm chart and the builds of the server
   do this for you.
 - **`cloacina-server builder-key export` writes the builder key of a tenant to a
   file** (CLOACINA-T-1781), for a compiler that runs all the time. The compiler

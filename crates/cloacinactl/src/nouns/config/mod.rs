@@ -209,6 +209,16 @@ pub(crate) struct CompilerSection {
     /// (`--extra-ca-bundle`, CLOACINA-T-1398).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) extra_ca_bundle: Option<String>,
+    /// `true`: build only signed packages (`--require-signatures`,
+    /// CLOACINA-T-1781).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) require_signatures: Option<bool>,
+    /// The verification org of the server (`--verification-org-id`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) verification_org_id: Option<String>,
+    /// The file with the builder key (`--builder-key-file`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) builder_key_file: Option<String>,
 }
 
 impl Default for CompilerSection {
@@ -238,6 +248,9 @@ impl Default for CompilerSection {
             build_rlimit_procs: None,
             log_retention_days: None,
             extra_ca_bundle: None,
+            require_signatures: None,
+            verification_org_id: None,
+            builder_key_file: None,
         }
     }
 }

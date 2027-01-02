@@ -1864,6 +1864,63 @@
           "value_names": [
             "PATH"
           ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_REQUIRE_SIGNATURES",
+          "global": false,
+          "help": "Build only packages with the signature of a trusted author, and sign each build. Give the compiler the same value as the server. Or `[compiler].require_signatures = true`",
+          "hidden": false,
+          "id": "require_signatures",
+          "long": "require-signatures",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_delimiter": null,
+          "value_names": [
+            "REQUIRE_SIGNATURES"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_VERIFICATION_ORG_ID",
+          "global": false,
+          "help": "The verification org of the server: the trusted keys of this owner count for the packages of each tenant. Give the compiler the same value as the server. Overrides `[compiler].verification_org_id`",
+          "hidden": false,
+          "id": "verification_org_id",
+          "long": "verification-org-id",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "UUID"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_BUILDER_KEY_FILE",
+          "global": false,
+          "help": "A file with the builder key of the tenant, as `cloacina-server builder-key export` writes it. Overrides `[compiler].builder_key_file`",
+          "hidden": false,
+          "id": "builder_key_file",
+          "long": "builder-key-file",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "PATH"
+          ]
         }
       ],
       "hidden": false,
