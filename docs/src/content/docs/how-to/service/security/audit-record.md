@@ -107,7 +107,7 @@ The server writes a `trigger.fire` row when at least one workflow started. It wr
 
 These rows have the actor `server` and no route:
 
-- **`builder_key.rotate`** and **`builder_key.revoke`** (`ok`): an operator ran [`cloacina-server builder-key`](../manage-builder-keys/). The command uses the database and no API key.
+- **`builder_key.rotate`**, **`builder_key.revoke`** and **`builder_key.export`** (`ok`): an operator or the Helm chart ran [`cloacina-server builder-key`](../manage-builder-keys/). The command uses the database and no API key.
 - **`secret.refused`** (`denied`): the server refused a secret that the package of a task does not declare. `detail` has `package`, `version`, `task`, `workflow_execution_id`, `task_execution_id`, `path` (`fleet` or `in_process`) and `reason`. An agent that refuses a name writes no row.
 - **`package.signer_revoked`** (`denied`): with `--require-signatures`, a revoke of a trusted key made the server refuse a package version (see [Require signed packages](../../require-signed-packages/#how-the-server-checks-a-package-at-load)). The replica that refused it writes one row. `detail` has `package`, `version`, `fingerprint`, `code` (`revoked_signer` or `untrusted_signer`) and `cancelled_runs`. `cancelled_runs` is `null` when the cancel of the executions failed: they are open, and the server tries again on its next pass.
 - **`package.revoked_runs_cancelled`** (`ok`): the server cancelled executions of a package version after a revoke, and the row of the refusal does not count them. This occurs after a cancel that failed, and when a second replica cancels executions. `detail` has the same fields as `package.signer_revoked`.

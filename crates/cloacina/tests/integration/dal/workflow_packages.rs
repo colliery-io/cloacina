@@ -841,17 +841,15 @@ async fn test_a_pin_cannot_land_between_the_in_use_check_and_the_delete() {
         .bind::<diesel::sql_types::Text, _>(package_id.to_string())
         .execute(&mut conn)
         .expect("set build state");
+        diesel::sql_query(
+            "INSERT INTO package_artifacts \
+             (id, package_name, version, target_triple, content_hash, compiled_data, created_at) \
+             VALUES (gen_random_uuid(), 't1130', '1.0.0', 'aarch64-unknown-linux-gnu', \
+             'digest-t1130-lib', 'x', now())",
+        )
+        .execute(&mut conn)
+        .expect("store a library");
     }
-    wp.upsert_artifact(
-        "t1130",
-        "1.0.0",
-        None,
-        "aarch64-unknown-linux-gnu",
-        "digest-t1130-lib",
-        vec![1],
-    )
-    .await
-    .unwrap();
     let exec = dal
         .workflow_execution()
         .create(NewWorkflowExecution {

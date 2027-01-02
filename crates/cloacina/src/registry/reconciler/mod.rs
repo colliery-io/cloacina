@@ -127,14 +127,7 @@ impl ReconcilerConfig {
     /// ([`crate::security::tenant_org_id`]). The second is the verification
     /// org, if the server has one and it differs from the first.
     pub fn signature_org_ids(&self) -> Vec<crate::UniversalUuid> {
-        let tenant_org = crate::security::tenant_org_id(&self.default_tenant_id);
-        let mut orgs = vec![tenant_org];
-        if let Some(server_org) = self.verification_org_id
-            && server_org != tenant_org
-        {
-            orgs.push(server_org);
-        }
-        orgs
+        crate::security::author_org_ids(&self.default_tenant_id, self.verification_org_id)
     }
 }
 

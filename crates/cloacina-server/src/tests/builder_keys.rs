@@ -66,7 +66,7 @@ async fn a_tenant_has_its_key_from_its_create_to_its_delete() {
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
     let kek = Kek::set();
-    let credentials = AdminBuildCredentials::new(state.database.clone());
+    let credentials = AdminBuildCredentials::new(state.database.clone(), Default::default());
 
     let mut keys = Vec::new();
     for label in ["a", "b"] {
@@ -78,7 +78,7 @@ async fn a_tenant_has_its_key_from_its_create_to_its_delete() {
         let made = store(&state).list(tenant_org_id(&tenant)).await.unwrap();
         assert_eq!(made.len(), 1);
         assert_eq!(made[0].kind, BuilderKeyKind::Current);
-        let given = credentials.builder_key(&tenant).await.unwrap().unwrap();
+        let given = credentials.keys(&tenant).await.unwrap().builder.unwrap();
         assert_eq!(given.public_key().as_slice(), made[0].public_key);
         assert!(!body.to_string().contains(&given.to_secret_text()));
         keys.push((tenant, given));
@@ -99,7 +99,8 @@ async fn a_tenant_has_its_key_from_its_create_to_its_delete() {
 
     // A server with no key of its own gives none, and the builds still run.
     drop(kek);
-    assert!(credentials.builder_key(&keys[0].0).await.unwrap().is_none());
+    let given = credentials.keys(&keys[0].0).await.unwrap();
+    assert!(given.builder.is_none());
 
     for (tenant, _) in &keys {
         let uri = format!("/v1/tenants/{tenant}");
@@ -178,8 +179,8 @@ async fn an_operator_lists_changes_and_revokes_the_builder_keys() {
     let _kek = Kek::set();
     let old = store(&state).ensure(org, &KEK).await.unwrap();
     let rotated = call(rotate()).await.unwrap();
-    let credentials = AdminBuildCredentials::new(state.database.clone());
-    let new = credentials.builder_key(&tenant).await.unwrap().unwrap();
+    let credentials = AdminBuildCredentials::new(state.database.clone(), Default::default());
+    let new = credentials.keys(&tenant).await.unwrap().builder.unwrap();
     assert_eq!(rotated, format!("new builder key: {}", new.fingerprint()));
     assert_ne!(new.public_key(), old.public_key());
 
@@ -216,4 +217,65 @@ async fn an_operator_lists_changes_and_revokes_the_builder_keys() {
         tenant: "public".to_string(),
     };
     call(public).await.expect("public is a tenant too");
+}
+
+/// `builder-key export`: a compiler that runs all the time gets the key of its
+/// tenant in a file that only its user can read. The command waits for a server
+/// that starts. The output holds no private key.
+#[tokio::test]
+#[serial]
+async fn a_compiler_gets_the_current_key_in_a_file() {
+    let state = test_state().await;
+    let cleanup = Cleanup::new();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("builder-key");
+    let tenant = make_state_tenant(&cleanup, &state, "t1781", "exp").await;
+    let export = |tenant: &str, wait_s| BuilderKeyCommand::Export {
+        tenant: tenant.to_string(),
+        output: file.clone(),
+        wait_s,
+    };
+    let text = || std::fs::read_to_string(&file).unwrap();
+
+    std::fs::write(&file, "old").unwrap();
+    let said = run(TEST_DB_URL, &export(&tenant, 0)).await.unwrap();
+    assert!(said.contains(KEK_ENV_VAR), "{said}");
+    assert_eq!(text(), "");
+
+    let _kek = Kek::set();
+    let said = run(TEST_DB_URL, &export(&tenant, 0)).await.unwrap();
+    let org = tenant_org_id(&tenant);
+    let key = store(&state).ensure(org, &KEK).await.unwrap();
+    assert_eq!(text(), key.to_secret_text());
+    assert!(said.contains(&key.fingerprint()) && !said.contains(&text()));
+    assert_eq!(store(&state).list(org).await.unwrap().len(), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    let absent = export("t1781_nobody", 0);
+    let error = run(TEST_DB_URL, &absent).await.unwrap_err().to_string();
+    assert!(error.contains("t1781_nobody"), "{error}");
+
+    // The command starts before the tenant is there.
+    let late = cleanup.tenant(&format!("t1781_late_{}", uuid::Uuid::new_v4().simple()));
+    let command = export(&late, 60);
+    let create = async {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        cloacina::database::DatabaseAdmin::new(state.database.clone())
+            .create_tenant(cloacina::database::TenantConfig {
+                schema_name: late.clone(),
+                username: late.clone(),
+                password: String::new(),
+            })
+            .await
+            .unwrap();
+    };
+    let (said, ()) = tokio::join!(run(TEST_DB_URL, &command), create);
+    said.unwrap();
+    let key = store(&state).ensure(tenant_org_id(&late), &KEK).await;
+    assert_eq!(text(), key.unwrap().to_secret_text());
 }

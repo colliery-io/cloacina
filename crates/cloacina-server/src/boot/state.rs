@@ -19,7 +19,6 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use cloacina::security::SecurityConfig;
 
 use super::Core;
 use super::actuator::{ActuatorSetup, AgentLimits};
@@ -49,13 +48,7 @@ pub(crate) fn build_state(
         delivery_wake: core.substrate.delivery_wake.clone(),
         agent_registry: core.roster.agent_registry.clone(),
         fleet_coordinator: core.roster.fleet_coordinator.clone(),
-        security_config: SecurityConfig {
-            require_signatures: config.require_signatures,
-            verification_org_id: config
-                .verification_org_id
-                .map(cloacina::UniversalUuid::from),
-            ..SecurityConfig::default()
-        },
+        security_config: config.security(),
         // CLOACINA-T-0916: DB-backed tickets — minted on any replica, redeemable
         // on any replica (single-use via atomic CAS). No session affinity.
         ws_tickets: Arc::new(crate::routes::auth::WsTicketStore::with_db(

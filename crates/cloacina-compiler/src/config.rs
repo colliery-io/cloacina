@@ -204,10 +204,40 @@ pub struct CompilerConfig {
     /// the network. `None`: the build fetches for itself.
     pub fetched: Option<crate::sources::Handoff>,
 
-    /// The key that this compiler signs its builds with (CLOACINA-T-1779):
-    /// from `CLOACINA_BUILDER_KEY`, or the own key of a compiler that runs all
-    /// the time. `None`: the builds have no signature.
-    pub builder_key: Option<cloacina::security::BuilderKey>,
+    /// The key that this compiler signs its builds with (CLOACINA-T-1779).
+    pub builder_key: BuilderKeySource,
+
+    /// Who can sign a package that this compiler builds (CLOACINA-T-1781).
+    pub authors: AuthorSource,
+}
+
+/// Where the builder key of a compiler comes from.
+#[derive(Debug, Clone, Default)]
+pub enum BuilderKeySource {
+    /// No setting. A compiler that runs all the time keeps its own key in its
+    /// home folder. A build Job has no key.
+    #[default]
+    Unset,
+    /// The key from `CLOACINA_BUILDER_KEY` or from the key file.
+    Given(Box<cloacina::security::BuilderKey>),
+    /// The key file is empty: the server that wrote it has no key for the
+    /// tenant.
+    NoKey,
+}
+
+/// Where the keys of the authors come from.
+#[derive(Debug, Clone)]
+pub enum AuthorSource {
+    /// The trusted keys in the database, read again for each check.
+    Database(cloacina::security::SecurityConfig),
+    /// The keys that the server gave to a build Job.
+    Given(cloacina::security::AuthorTrust),
+}
+
+impl Default for AuthorSource {
+    fn default() -> Self {
+        Self::Database(Default::default())
+    }
 }
 
 /// The variables that a build with sccache passes from the compiler
@@ -299,8 +329,48 @@ impl CompilerConfig {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A config with the folder `home`, for a test that starts no build.
+    pub(crate) fn config(home: &std::path::Path) -> CompilerConfig {
+        CompilerConfig {
+            home: home.to_path_buf(),
+            bind: "127.0.0.1:0".parse().unwrap(),
+            metrics_bind: None,
+            database_url: String::new(),
+            tenant_schema: None,
+            build_target: None,
+            build_target_package: None,
+            verbose: false,
+            poll_interval: Duration::from_secs(1),
+            heartbeat_interval: Duration::from_secs(1),
+            stale_threshold: Duration::from_secs(1),
+            sweep_interval: Duration::from_secs(1),
+            cargo_flags: Vec::new(),
+            build_timeout: Duration::from_secs(1),
+            tmp_root: None,
+            cargo_target_dir: None,
+            vendor_dir: None,
+            dev_workspace: None,
+            allow_local_paths: Vec::new(),
+            build_rlimits: BuildRlimits {
+                cpu_s: 1,
+                mem_bytes: 1,
+                files: 1,
+                procs: 1,
+            },
+            compiler_instance_id: UniversalUuid::new_v4(),
+            log_retention_days: 0,
+            python: Default::default(),
+            describe_timeout: Duration::from_secs(1),
+            describe_program: None,
+            sccache_env: Vec::new(),
+            fetched: None,
+            builder_key: Default::default(),
+            authors: Default::default(),
+        }
+    }
 
     fn lookup(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         move |key| {
@@ -346,41 +416,7 @@ mod tests {
             python_index_url: Some("https://pypi.example.com/simple".to_string()),
             ..Handoff::default()
         };
-        let mut config = CompilerConfig {
-            home: PathBuf::from("/h"),
-            bind: "127.0.0.1:0".parse().unwrap(),
-            metrics_bind: None,
-            database_url: String::new(),
-            tenant_schema: None,
-            build_target: None,
-            build_target_package: None,
-            verbose: false,
-            poll_interval: Duration::from_secs(1),
-            heartbeat_interval: Duration::from_secs(1),
-            stale_threshold: Duration::from_secs(1),
-            sweep_interval: Duration::from_secs(1),
-            cargo_flags: Vec::new(),
-            build_timeout: Duration::from_secs(1),
-            tmp_root: None,
-            cargo_target_dir: None,
-            vendor_dir: None,
-            dev_workspace: None,
-            allow_local_paths: Vec::new(),
-            build_rlimits: BuildRlimits {
-                cpu_s: 1,
-                mem_bytes: 1,
-                files: 1,
-                procs: 1,
-            },
-            compiler_instance_id: UniversalUuid::new_v4(),
-            log_retention_days: 0,
-            python: Default::default(),
-            describe_timeout: Duration::from_secs(1),
-            describe_program: None,
-            sccache_env: Vec::new(),
-            fetched: None,
-            builder_key: None,
-        };
+        let mut config = config(std::path::Path::new("/tmp/cloacina"));
         let after = config.with_handoff(handoff.clone());
         assert_eq!(
             after.python.source.index_url.as_deref(),

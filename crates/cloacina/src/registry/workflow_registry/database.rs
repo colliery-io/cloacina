@@ -20,8 +20,12 @@ use crate::database::WriteTransaction;
 use diesel::prelude::*;
 use uuid::Uuid;
 
+use fidius_catalog::PLATFORM;
+
 use super::WorkflowRegistryImpl;
+use super::builds::{BuiltRow, StoreBuild};
 use crate::dal::unified::package_catalog::CatalogRows;
+use crate::database::universal_types::UniversalBinary;
 use crate::registry::error::RegistryError;
 use crate::registry::traits::RegistryStorage;
 use crate::registry::types::{WorkflowMetadata, WorkflowTaskNode};
@@ -257,7 +261,7 @@ pub(super) const BUILD_SKIPPED: &str = "skipped";
 
 /// The reason for a version that a newer version superseded during its build
 /// (CLOACINA-T-1173).
-const SKIPPED_WHILE_BUILDING: &str =
+pub(super) const SKIPPED_WHILE_BUILDING: &str =
     "superseded by a newer version while it was building; this build was not made active";
 
 /// The reason for a version that a newer version superseded before its build
@@ -318,6 +322,38 @@ macro_rules! copy_pause {
                 workflow_packages::paused_at.eq(paused_at),
             ))
             .execute($conn)?;
+    }};
+}
+
+/// Runs `$change` in a transaction. It changes the row `$id`, and can put its
+/// version in or out of service. The catalog then gets the same active version.
+/// Gives the number of changed rows.
+macro_rules! change_service {
+    ($registry:expr, $id:expr, |$tx:ident| $change:expr) => {{
+        let dal = $registry.dal();
+        let changed: Result<usize, diesel::result::Error> =
+            crate::interact_on_backend!(dal, |conn| {
+                conn.write_transaction::<_, diesel::result::Error, _>(|$tx| {
+                    let name: Option<String> =
+                        crate::database::schema::unified::workflow_packages::table
+                            .find($id)
+                            .select(
+                                crate::database::schema::unified::workflow_packages::package_name,
+                            )
+                            .first($tx)
+                            .optional()?;
+                    let Some(name) = name else {
+                        return Ok(0);
+                    };
+                    $tx.lock_published(&name)?;
+                    let changed = $change?;
+                    if changed > 0 {
+                        $tx.copy_active_version(&name)?;
+                    }
+                    Ok(changed)
+                })
+            });
+        changed.map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }};
 }
 
@@ -509,6 +545,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let version_for_error = package_metadata.version.clone();
 
         let dal = self.dal();
+        self.insert_entry(&package_metadata.package_name, &package_metadata.version)
+            .await;
         crate::interact_on_backend!(dal, |conn| {
             diesel::insert_into(workflow_packages::table)
                 .values(&new_package)
@@ -938,8 +976,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// Inserts `row` as a candidate, as an upload does. An upload also writes
-    /// the catalog, see `publish_package`.
+    /// Inserts `row` as a candidate, as an upload does, with an entry for a
+    /// Rust package that has no stored archive.
     #[cfg(test)]
     pub(super) async fn insert_candidate(
         &self,
@@ -953,6 +991,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             crate::UniversalUuid(Uuid::parse_str(registry_id).map_err(RegistryError::InvalidUuid)?);
         let id = row.id.0;
         let (name, version) = (row.package_name.clone(), row.version.clone());
+        self.insert_entry(&name, &version).await;
         let dal = self.dal();
         crate::interact_on_backend!(dal, |conn| {
             conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
@@ -1302,6 +1341,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let dal = self.dal();
         let outcome: Outcome = crate::interact_on_backend!(dal, |conn| {
             conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
+                tx.lock_published(&name)?;
                 let target: Option<(UniversalUuid, String, UniversalBool)> =
                     workflow_packages::table
                         .filter(workflow_packages::package_name.eq(&name))
@@ -1361,6 +1401,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 if let Some(replaced) = replaced {
                     copy_pause!(tx, replaced, target_id);
                 }
+                tx.copy_active_version(&name)?;
                 Ok(Outcome::Active(target_id.0))
             })
         })
@@ -1419,15 +1460,21 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let dal = self.dal();
         crate::interact_on_backend!(dal, |conn| {
             conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
-                let live: Option<String> = workflow_packages::table
+                let live = workflow_packages::table
                     .filter(workflow_packages::id.eq(failed))
-                    .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                    .filter(workflow_packages::superseded.eq(UniversalBool(false)));
+                let name: Option<String> = live
                     .select(workflow_packages::package_name)
                     .first(tx)
                     .optional()?;
-                let Some(name) = live else {
+                let Some(name) = name else {
                     return Ok(false);
                 };
+                tx.lock_published(&name)?;
+                // Again with the lock: a different replica can be faster.
+                if live.count().get_result::<i64>(tx)? == 0 {
+                    return Ok(false);
+                }
                 let earlier_is_built: i64 = workflow_packages::table
                     .filter(workflow_packages::id.eq(earlier))
                     .filter(workflow_packages::package_name.eq(&name))
@@ -1464,6 +1511,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     ))
                     .execute(tx)?;
                 copy_pause!(tx, failed, earlier);
+                tx.copy_active_version(&name)?;
                 Ok(true)
             })
         })
@@ -1836,7 +1884,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
     /// Writes a finished build. It writes the compiled bytes, the new
     /// `metadata` JSON and the metadata document, when they exist. Then it
-    /// swaps the active version.
+    /// swaps the active version, and stores the signed build in the catalog.
     async fn finish_build(
         &self,
         package_id: Uuid,
@@ -1845,140 +1893,22 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         document: Option<(String, i32)>,
         plugin_interface: Option<i32>,
     ) -> Result<(), RegistryError> {
-        use crate::database::schema::unified::workflow_packages;
-        use crate::database::universal_types::{
-            UniversalBinary, UniversalTimestamp, UniversalUuid,
+        let row = BuiltRow {
+            compiled: UniversalBinary::new(compiled),
+            metadata: merged_metadata_json,
+            document,
+            plugin_interface,
         };
-
-        let pid = UniversalUuid(package_id);
-        let now = UniversalTimestamp::now();
-        let bytes = UniversalBinary::new(compiled);
-        let meta = merged_metadata_json;
-        // A build with no document leaves the row "not described": a document
-        // of an earlier build of the row does not describe the new bytes.
-        let (document_json, document_version) = match document {
-            Some((json, version)) => (Some(json), Some(version)),
-            None => (None, None),
-        };
-        let dal = self.dal();
-        // CLOACINA-T-1018: the swap. One transaction retires the active row of
-        // the same name and makes this row `success`. Until here the old
-        // version was active and loaded; a failed build never gets here.
-        let updated: usize = crate::interact_on_backend!(dal, |conn| {
-            use crate::database::universal_types::UniversalBool;
-            use diesel::prelude::*;
-            let swap = conn.write_transaction::<usize, diesel::result::Error, _>(|tx| {
-                // A no-change write first: on PostgreSQL it locks the row before
-                // the read, so a resume cannot come in between (CLOACINA-T-1698).
-                diesel::update(workflow_packages::table.find(pid))
-                    .set(workflow_packages::updated_at.eq(workflow_packages::updated_at))
-                    .execute(tx)?;
-                // Only a live claim may swap: `building` and not superseded.
-                // A candidate that a newer upload or an activation replaced
-                // is superseded, so its late build cannot become active.
-                let name: Option<String> = workflow_packages::table
-                    .filter(workflow_packages::id.eq(pid))
-                    .filter(workflow_packages::build_status.eq("building"))
-                    .filter(workflow_packages::superseded.eq(UniversalBool(false)))
-                    .select(workflow_packages::package_name)
-                    .first(tx)
-                    .optional()?;
-                let Some(name) = name else {
-                    // CLOACINA-T-1173: a build that a newer version
-                    // superseded while it ran ends `skipped`, not `building`
-                    // (which the stale sweeper would put back to `pending`).
-                    diesel::update(
-                        workflow_packages::table
-                            .filter(workflow_packages::id.eq(pid))
-                            .filter(workflow_packages::build_status.eq("building"))
-                            .filter(workflow_packages::superseded.eq(UniversalBool(true))),
-                    )
-                    .set((
-                        workflow_packages::build_status.eq(BUILD_SKIPPED),
-                        workflow_packages::build_error.eq(Some(SKIPPED_WHILE_BUILDING)),
-                        workflow_packages::build_claimed_at.eq::<Option<UniversalTimestamp>>(None),
-                        workflow_packages::updated_at.eq(now),
-                    ))
-                    .execute(tx)?;
-                    return Ok(0);
-                };
-                // Retire the active row first: the unique index allows one
-                // active row per name.
-                let active = workflow_packages::table
-                    .filter(workflow_packages::package_name.eq(&name))
-                    .filter(workflow_packages::superseded.eq(UniversalBool(false)))
-                    .filter(workflow_packages::build_status.eq("success"))
-                    .filter(workflow_packages::id.ne(pid));
-                let replaced: Option<UniversalUuid> =
-                    active.select(workflow_packages::id).first(tx).optional()?;
-                diesel::update(active)
-                    .set((
-                        workflow_packages::superseded.eq(UniversalBool(true)),
-                        workflow_packages::updated_at.eq(now),
-                    ))
-                    .execute(tx)?;
-                let target = workflow_packages::table
-                    .filter(workflow_packages::id.eq(pid))
-                    .filter(workflow_packages::build_status.eq("building"))
-                    .filter(workflow_packages::superseded.eq(UniversalBool(false)));
-                let n = match meta {
-                    Some(meta) => diesel::update(target)
-                        .set((
-                            workflow_packages::build_status.eq("success"),
-                            workflow_packages::compiled_data.eq(Some(bytes)),
-                            workflow_packages::compiled_at.eq(Some(now)),
-                            workflow_packages::build_error.eq::<Option<String>>(None),
-                            // CLOACINA-T-1665: no server has tried this build.
-                            workflow_packages::load_error.eq::<Option<String>>(None),
-                            workflow_packages::metadata.eq(meta),
-                            workflow_packages::metadata_document.eq(document_json),
-                            workflow_packages::metadata_document_version.eq(document_version),
-                            workflow_packages::describe_error.eq::<Option<String>>(None),
-                            workflow_packages::plugin_interface_version.eq(plugin_interface),
-                            // CLOACINA-T-1085: a finished build needs nothing.
-                            workflow_packages::needs_new_build.eq::<Option<String>>(None),
-                        ))
-                        .execute(tx)?,
-                    None => diesel::update(target)
-                        .set((
-                            workflow_packages::build_status.eq("success"),
-                            workflow_packages::compiled_data.eq(Some(bytes)),
-                            workflow_packages::compiled_at.eq(Some(now)),
-                            workflow_packages::build_error.eq::<Option<String>>(None),
-                            // CLOACINA-T-1665: no server has tried this build.
-                            workflow_packages::load_error.eq::<Option<String>>(None),
-                            workflow_packages::metadata_document.eq(document_json),
-                            workflow_packages::metadata_document_version.eq(document_version),
-                            workflow_packages::describe_error.eq::<Option<String>>(None),
-                            workflow_packages::plugin_interface_version.eq(plugin_interface),
-                            // CLOACINA-T-1085: a finished build needs nothing.
-                            workflow_packages::needs_new_build.eq::<Option<String>>(None),
-                        ))
-                        .execute(tx)?,
-                };
-                if n == 0 {
-                    // The claim was lost between the read and the write: undo
-                    // the retire so the old version stays active.
-                    return Err(diesel::result::Error::RollbackTransaction);
-                }
-                if let Some(replaced) = replaced {
-                    copy_pause!(tx, replaced, pid);
-                }
-                Ok(n)
-            });
-            match swap {
-                Err(diesel::result::Error::RollbackTransaction) => Ok(0),
-                other => other,
-            }
-        })
-        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
-        if updated == 0 {
-            return Err(RegistryError::Database(format!(
-                "stale build claim on package {pid}: row no longer in 'building' state \
-                 or replaced by a newer upload — this build does not become active"
-            )));
+        if self
+            .store_build(package_id, PLATFORM, StoreBuild::Finish(row))
+            .await?
+        {
+            return Ok(());
         }
-        Ok(())
+        Err(RegistryError::Database(format!(
+            "stale build claim on package {package_id}: row no longer in 'building' state \
+             or replaced by a newer upload — this build does not become active"
+        )))
     }
 
     /// Sets the `paused` flag of a package row by ID (CLOACINA-T-0749). Returns
@@ -2314,9 +2244,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
         let pid = UniversalUuid(package_id);
         let reason = reason.to_string();
-        let dal = self.dal();
-        let updated: usize = crate::interact_on_backend!(dal, |conn| {
-            use diesel::prelude::*;
+        let updated = change_service!(self, pid, |tx| {
             diesel::update(
                 workflow_packages::table
                     .filter(workflow_packages::id.eq(pid))
@@ -2326,9 +2254,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 workflow_packages::build_status.eq("failed"),
                 workflow_packages::build_error.eq(Some(reason)),
             ))
-            .execute(conn)
-        })
-        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+            .execute(tx)
+        })?;
         Ok(updated > 0)
     }
 
@@ -2350,9 +2277,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         use crate::database::universal_types::UniversalUuid;
 
         let pid = UniversalUuid(package_id);
-        let dal = self.dal();
-        let updated: usize = crate::interact_on_backend!(dal, |conn| {
-            use diesel::prelude::*;
+        let updated = change_service!(self, pid, |tx| {
             diesel::update(
                 workflow_packages::table
                     .filter(workflow_packages::id.eq(pid))
@@ -2364,9 +2289,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 workflow_packages::build_claimed_at
                     .eq(None::<crate::database::universal_types::UniversalTimestamp>),
             ))
-            .execute(conn)
-        })
-        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+            .execute(tx)
+        })?;
         Ok(updated > 0)
     }
 
@@ -2640,16 +2564,17 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// Writes the rebuild from kept source of a package in service, in place
     /// (CLOACINA-T-1085). The row stays `success` and in service. It gets the
     /// new library, its metadata document, the plugin interface of this build
-    /// and the record of the check. The builds of the version for other targets
-    /// go, because they have the old interface. The compiler of each target
-    /// builds them again.
+    /// and the record of the check. The new build takes the place of each build of
+    /// the version in the catalog. The builds for other targets go, because they
+    /// have the old interface. The compiler of each target builds them again.
     ///
     /// The caller uses it when the rebuild has the interface of this build. Returns `true` when the method wrote the
     /// row, and `false` when the row is no longer in service.
     ///
     /// # Errors
     ///
-    /// Returns `RegistryError::Database` when a query or the update fails.
+    /// Returns `RegistryError::AuthorRefused` when a revoke took the trust from
+    /// the author during the build. Returns `RegistryError::Database` when a query or the update fails.
     /// Returns `RegistryError::Serialization` when the metadata or `document`
     /// does not convert to or from JSON.
     pub async fn replace_build_in_place(
@@ -2664,13 +2589,6 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         declared_params: Vec<cloacina_api_types::InputSlot>,
         declared_surfaces: Vec<cloacina_api_types::DeclaredSurface>,
     ) -> Result<bool, RegistryError> {
-        use crate::database::schema::unified::{
-            package_artifacts, package_providers, workflow_packages,
-        };
-        use crate::database::universal_types::{
-            UniversalBinary, UniversalBool, UniversalTimestamp, UniversalUuid,
-        };
-
         let Some(merged) = self
             .merge_described_build_metadata(
                 package_id,
@@ -2688,58 +2606,14 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let document_version = document.format_version as i32;
         let current = crate::fleet::PLUGIN_INTERFACE_VERSION as i32;
         let interface = (document.language != "python").then_some(current);
-        let pid = UniversalUuid(package_id);
-        let now = UniversalTimestamp::now();
-        let bytes = UniversalBinary::new(compiled);
-        let dal = self.dal();
-        let updated: usize = crate::interact_on_backend!(dal, |conn| {
-            use diesel::prelude::*;
-            conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
-                let updated = diesel::update(
-                    workflow_packages::table
-                        .filter(workflow_packages::id.eq(pid))
-                        .filter(workflow_packages::build_status.eq("success"))
-                        .filter(workflow_packages::superseded.eq(UniversalBool(false))),
-                )
-                .set((
-                    workflow_packages::compiled_data.eq(Some(bytes)),
-                    workflow_packages::compiled_at.eq(Some(now)),
-                    workflow_packages::updated_at.eq(now),
-                    workflow_packages::metadata.eq(merged),
-                    workflow_packages::metadata_document.eq(Some(document_json)),
-                    workflow_packages::metadata_document_version.eq(Some(document_version)),
-                    workflow_packages::describe_error.eq::<Option<String>>(None),
-                    workflow_packages::plugin_interface_version.eq(interface),
-                    workflow_packages::interface_checked_for.eq(Some(current)),
-                    workflow_packages::needs_new_build.eq::<Option<String>>(None),
-                    workflow_packages::fetch_failures.eq(0),
-                    workflow_packages::fetch_retry_at.eq(None::<UniversalTimestamp>),
-                ))
-                .execute(tx)?;
-                if updated > 0 {
-                    let (name, version): (String, String) = workflow_packages::table
-                        .filter(workflow_packages::id.eq(pid))
-                        .select((workflow_packages::package_name, workflow_packages::version))
-                        .first(tx)?;
-                    diesel::delete(
-                        package_artifacts::table
-                            .filter(package_artifacts::package_name.eq(&name))
-                            .filter(package_artifacts::version.eq(&version)),
-                    )
-                    .execute(tx)?;
-                    diesel::delete(
-                        package_providers::table
-                            .filter(package_providers::package_name.eq(&name))
-                            .filter(package_providers::version.eq(&version))
-                            .filter(package_providers::target_triple.is_not_null()),
-                    )
-                    .execute(tx)?;
-                }
-                Ok(updated)
-            })
-        })
-        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
-        Ok(updated > 0)
+        let row = BuiltRow {
+            compiled: UniversalBinary::new(compiled),
+            metadata: Some(merged),
+            document: Some((document_json, document_version)),
+            plugin_interface: interface,
+        };
+        self.store_build(package_id, PLATFORM, StoreBuild::Replace(row))
+            .await
     }
 
     /// The one rebuild for each interface version on the in-process path
@@ -2768,9 +2642,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
         let pid = UniversalUuid(package_id);
         let current = crate::fleet::PLUGIN_INTERFACE_VERSION as i32;
-        let dal = self.dal();
-        let requested: usize = crate::interact_on_backend!(dal, |conn| {
-            use diesel::prelude::*;
+        let requested = change_service!(self, pid, |tx| {
             diesel::update(
                 workflow_packages::table
                     .filter(workflow_packages::id.eq(pid))
@@ -2788,9 +2660,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     .eq(None::<crate::database::universal_types::UniversalTimestamp>),
                 workflow_packages::interface_checked_for.eq(Some(current)),
             ))
-            .execute(conn)
-        })
-        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+            .execute(tx)
+        })?;
         if requested > 0 {
             return Ok(InterfaceRebuild::Requested);
         }
@@ -2828,9 +2699,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let current = crate::fleet::PLUGIN_INTERFACE_VERSION as i32;
         let reason = truncate_reason(reason);
         let built_for = built_for.and_then(|v| i32::try_from(v).ok());
-        let dal = self.dal();
-        let updated: usize = crate::interact_on_backend!(dal, |conn| {
-            use diesel::prelude::*;
+        let updated = change_service!(self, pid, |tx| {
             diesel::update(
                 workflow_packages::table
                     .filter(workflow_packages::id.eq(pid))
@@ -2846,9 +2715,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 workflow_packages::needs_new_build.eq(Some(reason)),
                 workflow_packages::plugin_interface_version.eq(built_for),
             ))
-            .execute(conn)
-        })
-        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+            .execute(tx)
+        })?;
         Ok(updated > 0)
     }
 

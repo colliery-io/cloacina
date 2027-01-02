@@ -185,6 +185,25 @@ pub trait CatalogRows {
     /// Returns the errors of [`CatalogIndex::add_build`].
     fn add_version_build(&mut self, id: &PackageId, build: &Build) -> Result<(), CatalogFailure>;
 
+    /// Adds a build to a version, in the place of its build for the same
+    /// platform and ABI version. With `only`, it is the only build of the version
+    /// after this. The bytes of a replaced build stay until a prune.
+    ///
+    /// The index of the catalog refuses a second build ([`Entry::add_build`]).
+    /// A rebuild from the same source does not always give the same bytes, and it
+    /// must replace the build in one step.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the version does not exist, when nobody can read its
+    /// entry, or when the database fails.
+    fn replace_version_build(
+        &mut self,
+        id: &PackageId,
+        build: &Build,
+        only: bool,
+    ) -> Result<(), CatalogFailure>;
+
     /// Sets the active version of a package. `None`: the package has none.
     ///
     /// # Errors
@@ -214,6 +233,26 @@ pub trait CatalogRows {
     /// Returns an error when the version does not exist, when nobody can read its
     /// entry, or when the database fails.
     fn set_archive(&mut self, id: &PackageId, archive: BlobRef) -> Result<(), CatalogFailure>;
+
+    /// Locks a package of the [`NAMESPACE`] of cloacina, when the catalog has it.
+    /// A transaction that changes rows of `workflow_packages` and then calls
+    /// [`Self::copy_active_version`] calls it first: an upload and a build lock in
+    /// this order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database fails.
+    fn lock_published(&mut self, name: &str) -> QueryResult<()>;
+
+    /// Makes the version in service the active version of the catalog. That is
+    /// the row of `workflow_packages` with a build and no newer version in its
+    /// place. With no such row, or with no entry for it, the package has no
+    /// active version.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database fails.
+    fn copy_active_version(&mut self, name: &str) -> QueryResult<()>;
 
     /// The row of `workflow_registry` with the bytes of `digest`, if the
     /// database has them.
@@ -249,8 +288,26 @@ macro_rules! versions_of {
     };
 }
 
+/// The write of a changed entry, for the steps of [`CatalogRows`].
+trait WriteEntry {
+    fn write_entry(&mut self, entry: &Entry) -> Result<(), CatalogFailure>;
+}
+
 macro_rules! impl_catalog_rows {
     ($connection:ty) => {
+        impl WriteEntry for $connection {
+            fn write_entry(&mut self, entry: &Entry) -> Result<(), CatalogFailure> {
+                let id = &entry.id;
+                diesel::update(
+                    versions_of!(id.namespace, id.name)
+                        .filter(catalog_versions::version.eq(id.version.as_str())),
+                )
+                .set(catalog_versions::entry.eq(to_text(entry)?))
+                .execute(self)?;
+                Ok(())
+            }
+        }
+
         impl CatalogRows for $connection {
             fn lock_package(
                 &mut self,
@@ -355,14 +412,25 @@ macro_rules! impl_catalog_rows {
                 self.lock_package(&id.namespace, &id.name)?;
                 let mut entry = self.require_version(id)?.entry()?;
                 if entry.add_build(build)? {
-                    diesel::update(
-                        versions_of!(id.namespace, id.name)
-                            .filter(catalog_versions::version.eq(id.version.as_str())),
-                    )
-                    .set(catalog_versions::entry.eq(to_text(&entry)?))
-                    .execute(self)?;
+                    self.write_entry(&entry)?;
                 }
                 Ok(())
+            }
+
+            fn replace_version_build(
+                &mut self,
+                id: &PackageId,
+                build: &Build,
+                only: bool,
+            ) -> Result<(), CatalogFailure> {
+                self.lock_package(&id.namespace, &id.name)?;
+                let mut entry = self.require_version(id)?.entry()?;
+                entry.builds.retain(|old| {
+                    !only
+                        && (old.platform != build.platform || old.abi_version != build.abi_version)
+                });
+                entry.builds.push(build.clone());
+                self.write_entry(&entry)
             }
 
             fn set_active_version(
@@ -425,12 +493,40 @@ macro_rules! impl_catalog_rows {
                 self.lock_package(&id.namespace, &id.name)?;
                 let mut entry = self.require_version(id)?.entry()?;
                 entry.archive = archive;
-                diesel::update(
-                    versions_of!(id.namespace, id.name)
-                        .filter(catalog_versions::version.eq(id.version.as_str())),
-                )
-                .set(catalog_versions::entry.eq(to_text(&entry)?))
-                .execute(self)?;
+                self.write_entry(&entry)
+            }
+
+            fn lock_published(&mut self, name: &str) -> QueryResult<()> {
+                diesel::update(catalog_packages::table.find((NAMESPACE, name)))
+                    .set(catalog_packages::scheme.eq(catalog_packages::scheme))
+                    .execute(self)?;
+                Ok(())
+            }
+
+            fn copy_active_version(&mut self, name: &str) -> QueryResult<()> {
+                let in_service: Option<String> = workflow_packages::table
+                    .filter(workflow_packages::package_name.eq(name))
+                    .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                    .filter(workflow_packages::build_status.eq("success"))
+                    .select(workflow_packages::version)
+                    .first(self)
+                    .optional()?;
+                let versions = catalog_versions::table
+                    .filter(catalog_versions::namespace.eq(NAMESPACE))
+                    .filter(catalog_versions::name.eq(name));
+                // First: the unique index allows one active version of a package.
+                diesel::update(versions.filter(catalog_versions::active.eq(UniversalBool(true))))
+                    .set(catalog_versions::active.eq(UniversalBool(false)))
+                    .execute(self)?;
+                if let Some(version) = in_service {
+                    diesel::update(
+                        versions
+                            .filter(catalog_versions::version.eq(version))
+                            .filter(catalog_versions::removed.eq(UniversalBool(false))),
+                    )
+                    .set(catalog_versions::active.eq(UniversalBool(true)))
+                    .execute(self)?;
+                }
                 Ok(())
             }
 

@@ -282,6 +282,8 @@ into cdylib artifacts, and stores them back in the database.
   - Limits: `build_rlimit_cpu`, `build_rlimit_mem`, `build_rlimit_files`,
     `build_rlimit_procs`, `log_retention_days`.
   - WASM plugins: `extra_ca_bundle`.
+  - Signatures: `require_signatures`, `verification_org_id`,
+    `builder_key_file`.
 - `compiler start` gives the package index to `cloacina-compiler` as the
   variable `CLOACINA_COMPILER_PYTHON_INDEX_URL`, not as an argument, because
   the URL can hold a password.

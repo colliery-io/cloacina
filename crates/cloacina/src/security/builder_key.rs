@@ -280,33 +280,33 @@ fn open(row: &UnifiedSigningKey, kek: &[u8]) -> Result<BuilderKey, BuilderKeyErr
     })
 }
 
+/// The database with the keys of the tenants, for a program that the server did
+/// not start, such as a compiler. It connects with `url`, and `own` is its
+/// database handle. Next to a server, `signing_keys` and `trusted_keys` are
+/// global tables, outside the schema of `own`.
+///
+/// # Errors
+///
+/// Returns an error when the database does not open.
+pub async fn key_database(url: &str, own: &Database) -> Result<Database, BuilderKeyError> {
+    #[cfg(feature = "postgres")]
+    if own.backend() == crate::database::BackendType::Postgres {
+        let schema = Some(crate::database::GLOBAL_SCHEMA);
+        let global = Database::try_new_with_schema(url, "", 1, schema)
+            .map_err(|e| BuilderKeyError::Connection(e.to_string()))?;
+        let exists = global.tenant_schema_exists().await;
+        if exists.map_err(BuilderKeyError::Connection)? == Some(true) {
+            return Ok(global);
+        }
+    }
+    let _ = url;
+    Ok(own.clone())
+}
+
 impl BuilderKeyStore {
     /// Makes the store on the database of `dal`.
     pub fn new(dal: DAL) -> Self {
         Self { dal }
-    }
-
-    /// Makes the store for a program that the server did not start, such as a
-    /// compiler. It connects with `url`, and `own` is its database handle.
-    /// Next to a server, `signing_keys` is a global table, outside the schema
-    /// of `own`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the database does not open.
-    pub async fn of_program(url: &str, own: &Database) -> Result<Self, BuilderKeyError> {
-        #[cfg(feature = "postgres")]
-        if own.backend() == crate::database::BackendType::Postgres {
-            let schema = Some(crate::database::GLOBAL_SCHEMA);
-            let global = Database::try_new_with_schema(url, "", 1, schema)
-                .map_err(|e| BuilderKeyError::Connection(e.to_string()))?;
-            let exists = global.tenant_schema_exists().await;
-            if exists.map_err(BuilderKeyError::Connection)? == Some(true) {
-                return Ok(Self::new(DAL::new(global)));
-            }
-        }
-        let _ = url;
-        Ok(Self::new(DAL::new(own.clone())))
     }
 
     /// The current key of the tenant. It makes one when the tenant has none.
@@ -418,7 +418,8 @@ impl BuilderKeyStore {
     }
 
     /// Writes the public part of a key that a compiler holds, so that its
-    /// builds verify. A second call changes nothing.
+    /// builds verify. It changes nothing when the tenant has the key already:
+    /// after a second call, or for the key that the server holds.
     ///
     /// # Errors
     ///
@@ -430,6 +431,11 @@ impl BuilderKeyStore {
         key: &BuilderKey,
     ) -> Result<(), BuilderKeyError> {
         let fingerprint = key.fingerprint();
+        // The server can have given this key to the compiler. Then the tenant
+        // trusts it already, and a new row would only make the list longer.
+        if self.is_trusted(org_id, &fingerprint).await? {
+            return Ok(());
+        }
         let row = new_row(
             org_id,
             format!("{COMPILER_PREFIX}{fingerprint}"),
@@ -437,15 +443,22 @@ impl BuilderKeyStore {
             Vec::new(),
         );
         self.insert(org_id, row).await?;
-        let revoked = self
-            .list(org_id)
-            .await?
-            .iter()
-            .any(|k| k.fingerprint == fingerprint && k.revoked_at.is_some());
-        if revoked {
-            return Err(BuilderKeyError::Revoked(fingerprint));
+        // A revoke can come between the two.
+        self.is_trusted(org_id, &fingerprint).await.map(drop)
+    }
+
+    /// `false` when the tenant does not have the key.
+    async fn is_trusted(
+        &self,
+        org_id: UniversalUuid,
+        fingerprint: &str,
+    ) -> Result<bool, BuilderKeyError> {
+        let mut keys = self.list(org_id).await?;
+        keys.retain(|key| key.fingerprint == fingerprint);
+        if keys.iter().any(|key| key.revoked_at.is_some()) {
+            return Err(BuilderKeyError::Revoked(fingerprint.to_string()));
         }
-        Ok(())
+        Ok(!keys.is_empty())
     }
 
     /// Each builder key of the tenant, the oldest first. The list includes the

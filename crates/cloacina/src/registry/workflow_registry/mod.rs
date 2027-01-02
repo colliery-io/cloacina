@@ -21,9 +21,12 @@
 
 #[macro_use]
 mod database;
+mod builds;
 pub mod filesystem;
+mod index;
 mod upload;
 
+pub use builds::FetchedSource;
 pub use database::{
     BuildQueueStats, ClaimedBuild, InspectedPackage, InterfaceCheck, InterfaceRebuild,
     InterfaceStatus, LoadState, PackageNeedingNewBuild, PackageVersionDelete, PinnedPackage,
@@ -51,7 +54,7 @@ use crate::registry::traits::{
 use crate::registry::types::{
     LoadedWorkflow, WorkflowMetadata, WorkflowPackageId, WorkflowSourceFile,
 };
-use crate::security::{Author, AuthorTrust, VerificationError};
+use crate::security::{Author, AuthorTrust, BuilderKey, VerificationError};
 use crate::task::TaskNamespace;
 
 /// The size limit of one file when the registry extracts source for display
@@ -87,6 +90,9 @@ pub struct WorkflowRegistryImpl<S: RegistryStorage> {
     /// Who can sign a package that this registry takes, and if it needs a
     /// signature.
     author_trust: AuthorTrust,
+    /// Signs each build that this registry stores. `None`: a build has no
+    /// signature.
+    builder_key: Option<BuilderKey>,
 }
 
 /// How many runs of a package one transaction cancels. Other writers wait for
@@ -128,6 +134,14 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         self
     }
 
+    /// Sets the key that signs the builds that this registry stores
+    /// (CLOACINA-T-1781). With no key a build has no signature. A registry that
+    /// requires signatures then stores no build.
+    pub fn builder_key(mut self, key: Option<BuilderKey>) -> Self {
+        self.builder_key = key;
+        self
+    }
+
     /// Creates a workflow registry implementation.
     ///
     /// # Arguments
@@ -147,11 +161,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     pub fn new(storage: S, database: Database) -> Result<Self, RegistryError> {
         let registrar = TaskRegistrar::new().map_err(RegistryError::Loader)?;
 
-        let author_trust = AuthorTrust {
-            org_ids: Vec::new(),
-            database: database.clone(),
-            required: false,
-        };
+        let author_trust = AuthorTrust::of_database(Vec::new(), database.clone(), false);
         Ok(Self {
             storage,
             database,
@@ -161,6 +171,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             build_policy: None,
             dispatcher: None,
             author_trust,
+            builder_key: None,
         })
     }
 
@@ -315,18 +326,16 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         WorkflowRegistry::register_workflow(self, package_data).await
     }
 
-    /// Gets the source archive bytes of a package that the compiler claimed.
-    /// This method does *not* filter by `build_status = 'success'`, as
-    /// `get_workflow_package_by_id` does. The compiler must read the source
-    /// of rows in the `building` state, and the filter of the reconciler
-    /// hides them. The method still leaves out superseded rows.
+    /// Gets the archive of a package, whatever its build status, but not of a
+    /// replaced version. It does not check the author. A build gets its source
+    /// from [`Self::fetch_source`], which does.
     ///
     /// # Errors
     ///
     /// Returns a [`RegistryError`] when the read of the row or of the storage
     /// fails. Returns `RegistryError::Internal` when the row exists but the
     /// storage has no archive.
-    pub async fn get_source_for_build(
+    pub async fn get_package_archive(
         &self,
         package_id: Uuid,
     ) -> Result<Option<(WorkflowMetadata, Vec<u8>)>, RegistryError> {
@@ -351,7 +360,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///
     /// # Errors
     ///
-    /// Returns the errors of `get_source_for_build`. Returns
+    /// Returns the errors of `get_package_archive`. Returns
     /// `RegistryError::Internal` when the extraction task panics, or when the
     /// function cannot make the temporary files. Returns `RegistryError::ValidationError`
     /// when the archive does not unpack.
@@ -359,7 +368,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         &self,
         package_id: Uuid,
     ) -> Result<Option<(WorkflowMetadata, Vec<WorkflowSourceFile>)>, RegistryError> {
-        let (metadata, archive_bytes) = match self.get_source_for_build(package_id).await? {
+        let (metadata, archive_bytes) = match self.get_package_archive(package_id).await? {
             Some(pair) => pair,
             None => return Ok(None),
         };
@@ -806,11 +815,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         org_ids: &[crate::UniversalUuid],
         trust_database: Option<&Database>,
     ) -> AuthorTrust {
-        AuthorTrust {
-            org_ids: org_ids.to_vec(),
-            database: trust_database.unwrap_or(&self.database).clone(),
-            required: true,
-        }
+        let database = trust_database.unwrap_or(&self.database).clone();
+        AuthorTrust::of_database(org_ids.to_vec(), database, true)
     }
 
     /// Deletes the archive of a removed version. An upload puts its archive
@@ -1471,17 +1477,10 @@ mod tests {
         // What the compilers store for the version: a library for a second
         // target, and a vendored set per platform.
         let dal = crate::dal::DAL::new(registry.database.clone());
-        dal.workflow_packages()
-            .upsert_artifact(
-                "t1098-jobs",
-                "1.0.0",
-                None,
-                "aarch64-unknown-linux-gnu",
-                "digest-lib",
-                vec![1, 2, 3],
-            )
-            .await
-            .unwrap();
+        let stored = registry
+            .store_target_build(id, "aarch64-unknown-linux-gnu", vec![1, 2, 3])
+            .await;
+        assert!(stored.unwrap());
         registry
             .store_python_vendor(
                 id,

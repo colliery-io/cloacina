@@ -241,25 +241,21 @@ pub(crate) async fn migrate(config: &ServerRunConfig, admin_database: &Database)
         }
         Err(e) => info!(target: LOG_TARGET, "stored secrets not checked for the bound form: {e}"),
     }
-    make_builder_keys(config.require_signatures, admin_database).await
+    make_builder_keys(admin_database).await
 }
 
 /// Makes the builder key of each tenant that has none (CLOACINA-T-1779).
-/// Without a KEK it makes none. The log says so, as a warning when the server
-/// wants signatures.
-async fn make_builder_keys(require_signatures: bool, admin_database: &Database) -> Result<()> {
+/// Without a KEK it makes none, and the log says so. A server that requires
+/// signatures does not start without a KEK.
+async fn make_builder_keys(admin_database: &Database) -> Result<()> {
     match cloacina::security::SecretStoreResolver::kek_from_env() {
         Ok(kek) => builder_keys::make_at_start(admin_database, &kek)
             .await
             .context("the builder keys of the tenants")?,
-        Err(e) => {
-            let text = "no builder keys: the builds that this server starts are not signed";
-            if require_signatures {
-                warn!(target: LOG_TARGET, "{text}: {e}");
-            } else {
-                info!(target: LOG_TARGET, "{text}: {e}");
-            }
-        }
+        Err(e) => info!(
+            target: LOG_TARGET,
+            "no builder keys: the builds that this server starts are not signed: {e}"
+        ),
     }
     Ok(())
 }

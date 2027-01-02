@@ -97,7 +97,12 @@ pub(crate) async fn start_actuator(
     // start, as a bad actuator does.
     let tenant_compilers =
         crate::actuator::compiler::CompilerSettings::from_env(&config.database_url)
-            .map_err(|e| anyhow::anyhow!("FATAL: per-tenant compiler settings: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("FATAL: per-tenant compiler settings: {e}"))?
+            // CLOACINA-T-1781: the builds check the authors as the server does.
+            .map(|settings| crate::actuator::compiler::CompilerSettings {
+                security: config.security(),
+                ..settings
+            });
     // CLOACINA-T-1411: the build cache `sccache` only with single trust.
     if let Some(settings) = &tenant_compilers {
         settings

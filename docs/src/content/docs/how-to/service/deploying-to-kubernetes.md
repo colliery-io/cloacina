@@ -453,8 +453,9 @@ The Job runs `cloacina-compiler --build-id <package id>` and ends. At most 4
 builds of one tenant run at a time, and `fleet.compiler.maxBuilds` (default
 16) in the cluster. The server also writes, in the namespace of the tenant:
 
-- the Secret `cloacina-compiler-db`, with the URL of the build role and the
-  [builder key](../security/manage-builder-keys/) of the tenant;
+- the Secret `cloacina-compiler-db`, with the URL of the build role, the
+  [builder key](../security/manage-builder-keys/) of the tenant and the public
+  keys of its trusted authors;
 - the PersistentVolumeClaim `cloacina-compiler-cache` (with
   `fleet.compiler.cache.kind=volume`, the default, and `hardened`);
 - the NetworkPolicy `cloacina-compiler` (with `fleet.networkPolicy.enabled`).

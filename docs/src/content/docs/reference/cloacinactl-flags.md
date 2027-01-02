@@ -189,6 +189,9 @@ Start cloacina-compiler (execs the binary).
 | <a id="cloacinactl-compiler-start--build-rlimit-procs"></a>`--build-rlimit-procs <N>` | `CLOACINA_COMPILER_BUILD_RLIMIT_PROCS` | — | `RLIMIT_NPROC` of the cargo build (Linux). Overrides `[compiler].build_rlimit_procs`. |
 | <a id="cloacinactl-compiler-start--log-retention-days"></a>`--log-retention-days <DAYS>` | — | — | Daily log files to keep; `0` keeps all. Overrides `[compiler].log_retention_days`. |
 | <a id="cloacinactl-compiler-start--extra-ca-bundle"></a>`--extra-ca-bundle <PATH>` | `CLOACINA_EXTRA_CA_BUNDLE` | — | A PEM file of CA certificates that WASM plugins' outbound HTTPS calls trust in addition to the public roots. Overrides `[compiler].extra_ca_bundle`. |
+| <a id="cloacinactl-compiler-start--require-signatures"></a>`--require-signatures` | `CLOACINA_REQUIRE_SIGNATURES` | — | Build only packages with the signature of a trusted author, and sign each build. Give the compiler the same value as the server. Or `[compiler].require_signatures = true`. |
+| <a id="cloacinactl-compiler-start--verification-org-id"></a>`--verification-org-id <UUID>` | `CLOACINA_VERIFICATION_ORG_ID` | — | The verification org of the server: the trusted keys of this owner count for the packages of each tenant. Give the compiler the same value as the server. Overrides `[compiler].verification_org_id`. |
+| <a id="cloacinactl-compiler-start--builder-key-file"></a>`--builder-key-file <PATH>` | `CLOACINA_BUILDER_KEY_FILE` | — | A file with the builder key of the tenant, as `cloacina-server builder-key export` writes it. Overrides `[compiler].builder_key_file`. |
 
 ## cloacinactl compiler stop
 

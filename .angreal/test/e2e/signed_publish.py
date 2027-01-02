@@ -26,7 +26,7 @@ from pathlib import Path
 
 import angreal  # type: ignore
 from harness.api import request_json
-from harness.binaries import PACKAGE_TARGET_DIR, build_binaries
+from harness.binaries import PACKAGE_TARGET_DIR, binary, build_binaries
 from harness.cloacinactl import (
     cloacinactl,
     last_line,
@@ -42,6 +42,7 @@ from harness.processes import (
     log_text,
     print_log_tails,
     require_free_ports,
+    run,
     stop_process,
 )
 from harness.services import (
@@ -51,7 +52,8 @@ from harness.services import (
     wait_compiler,
     wait_server,
 )
-from harness.signing import make_key
+from harness.signing import make_key, server_key_env
+from harness.waits import wait_for
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -125,9 +127,12 @@ def _signed_publish_scenario(database: RunDatabase):
     # it again: one target dir for both, so the dependencies compile once.
     publish_env = {**os.environ, "CARGO_TARGET_DIR": str(PACKAGE_TARGET_DIR)}
 
+    server_env = server_key_env()
+
     try:
         server_proc = start_server(
-            home, database.url, SERVER_BIND, BOOTSTRAP_KEY, SINGLE_TRUST, "--require-signatures", "--verbose"
+            home, database.url, SERVER_BIND, BOOTSTRAP_KEY, SINGLE_TRUST, "--require-signatures", "--verbose",
+            env=server_env,
         )
         wait_server(SERVER_BIND, server_proc)
         print("  ok: server up with --require-signatures")
@@ -138,10 +143,24 @@ def _signed_publish_scenario(database: RunDatabase):
 
         # The default compiler builds `public` only; a tenant's packages are
         # built by a compiler scoped to its schema.
-        compiler_proc = start_compiler(
-            home, database.url, COMPILER_BIND, "--tenant-schema", TENANT, "--verbose"
+        # It gets the builder key that the server keeps for the tenant, as the
+        # Helm chart gives it.
+        builder_key = home / "builder-key"
+        run(
+            [binary("cloacina-server"), "--database-url", database.url, "builder-key", "export",
+             "--tenant", TENANT, "--output", str(builder_key)],
+            env=server_env, quiet=True,
         )
-        wait_compiler(COMPILER_BIND, compiler_proc)
+
+        def compiler_up():
+            proc = start_compiler(
+                home, database.url, COMPILER_BIND, "--tenant-schema", TENANT, "--verbose",
+                "--require-signatures", "--builder-key-file", str(builder_key),
+            )
+            wait_compiler(COMPILER_BIND, proc)
+            return proc
+
+        compiler_proc = compiler_up()
         print(f"  ok: compiler up for tenant {TENANT}")
 
         trusted_key, trusted_pub = make_key(home, "trusted-key")
@@ -193,7 +212,13 @@ def _signed_publish_scenario(database: RunDatabase):
         print(f"  ok: the signature is stored in {TENANT}'s catalog")
 
         require_build(home, pkg_id, timeout_s=900.0, interval_s=2.0, check=False, tenant=TENANT)
-        print("  ok: the tenant's compiler built the package")
+        builds = database.text(
+            f"SELECT count(*) FROM {TENANT}.catalog_versions "
+            "WHERE active AND jsonb_array_length(entry::jsonb -> 'builds') = 1;"
+        )
+        if builds != "1":
+            raise AssertionError(f"expected one active version with a build in {TENANT}: {builds}")
+        print("  ok: the tenant's compiler built the package; the catalog has the build")
 
         # The run is accepted once the tenant's runner has loaded the
         # package; with --require-signatures that load verifies the
@@ -219,6 +244,38 @@ def _signed_publish_scenario(database: RunDatabase):
         if ctx.get("compiler_e2e_happy_ran") is not True:
             raise AssertionError(f"the task's output is not in the run's context: {ctx!r}")
         print("  ok: execution Completed; the task wrote its output (compiler_e2e_happy_ran)")
+
+        # --- 4. a revoke between the upload and the build: not built ---------
+        stop_process(compiler_proc)
+        next_version = stage_fixture(home, FIXTURE, version="0.2.0", suffix="-next")
+        _, out, _ = _tctl(
+            home, "package", "publish", str(next_version), "--sign", str(trusted_key),
+            env=publish_env,
+        )
+        refused_id = last_line(out)
+        _tctl(home, "trusted-key", "revoke", keys[0]["id"], "--force")
+        compiler_proc = compiler_up()
+        row = f"{TENANT}.workflow_packages WHERE id = '{refused_id}';"
+        wait_for(
+            "the compiler to refuse the package",
+            lambda: database.text(f"SELECT build_status FROM {row}") == "failed",
+            timeout_s=60.0,
+        )
+        reason = database.text(f"SELECT build_error FROM {row}")
+        if "revoked" not in reason:
+            raise AssertionError(f"the build failed for a different reason: {reason}")
+        print("  ok: the compiler builds no package of a revoked author")
+
+        # Two starts of the compiler: the tenant still has the key of the server
+        # only.
+        listed = run(
+            [binary("cloacina-server"), "--database-url", database.url, "builder-key", "list",
+             "--tenant", TENANT],
+            capture=True,
+        ).stdout.splitlines()
+        if len(listed) != 1 or " current " not in listed[0]:
+            raise AssertionError(f"expected one builder key for {TENANT}: {listed}")
+        print("  ok: one builder key after two starts of the compiler")
 
         print_final_success("package signing e2e")
     except BaseException:

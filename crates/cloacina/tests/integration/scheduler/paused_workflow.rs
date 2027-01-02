@@ -34,28 +34,26 @@ pub(crate) fn registry(dal: &DAL) -> WorkflowRegistryImpl<PackageBlobStore> {
     WorkflowRegistryImpl::new(PackageBlobStore::new(database.clone()), database).unwrap()
 }
 
-/// Stores `version` of a package whose workflow is `workflow`. It waits for
+/// Uploads `version` of a package whose workflow is `workflow`. It waits for
 /// its build. Returns the id of its row.
 pub(crate) async fn upload(dal: &DAL, workflow: &str, version: &str) -> uuid::Uuid {
-    let metadata = serde_json::from_value(serde_json::json!({
-        "package_name": format!("{workflow}-package"),
-        "workflow_name": workflow,
-        "version": version,
-        "description": null,
-        "author": null,
-        "tasks": [],
-        "graph_data": null,
-        "architecture": "any",
-        "symbols": [],
-    }))
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    std::fs::create_dir_all(source.join("workflow/tasks")).unwrap();
+    std::fs::write(
+        source.join("package.toml"),
+        format!(
+            "[package]\nname = \"{workflow}-package\"\nversion = \"{version}\"\n\
+             interface = \"cloacina-workflow-plugin\"\ninterface_version = 1\n\
+             extension = \"cloacina\"\n\n[metadata]\nworkflow_name = \"{workflow}\"\n\
+             language = \"python\"\nentry_module = \"tasks\"\n"
+        ),
+    )
     .unwrap();
-    dal.workflow_packages()
-        .store_package_metadata(
-            &uuid::Uuid::new_v4().to_string(),
-            &metadata,
-            cloacina::models::workflow_packages::StorageType::Database,
-            None,
-        )
+    let archive = dir.path().join("package.cloacina");
+    fidius_core::package::pack_package(&source, Some(&archive)).unwrap();
+    registry(dal)
+        .register_workflow_package(std::fs::read(&archive).unwrap())
         .await
         .unwrap()
 }

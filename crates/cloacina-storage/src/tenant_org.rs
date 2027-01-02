@@ -40,6 +40,16 @@ pub fn tenant_org_id(tenant_id: &str) -> UniversalUuid {
     ))
 }
 
+/// The owners whose trusted keys count for the packages of a tenant
+/// (CLOACINA-A-0018). The tenant comes first, then the verification org of the
+/// server, if there is one.
+pub fn author_org_ids(tenant_id: &str, server_org: Option<UniversalUuid>) -> Vec<UniversalUuid> {
+    let tenant_org = tenant_org_id(tenant_id);
+    std::iter::once(tenant_org)
+        .chain(server_org.filter(|org| *org != tenant_org))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

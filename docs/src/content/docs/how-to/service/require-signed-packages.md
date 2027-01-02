@@ -17,6 +17,10 @@ For the threat model, see
 - A running `cloacina-server` with PostgreSQL. A SQLite deployment does not
   have the trusted-key store.
 - An `admin` API key of each tenant that uploads, or a platform admin key.
+- The server key `CLOACINA_SECRET_KEK`. To make one, see
+  [Secrets](../manage-secrets/#prerequisites). With `--require-signatures`, the
+  server does not start without it: it encrypts the
+  [builder keys](../security/manage-builder-keys/) that sign the builds.
 - An Ed25519 signing key. To make one, see [Package signing](../security/package-signing/#sign-and-publish-a-package-with-cloacinactl).
 
 ## How the server checks an upload
@@ -56,6 +60,28 @@ set `--verification-org-id`. A tenant with no trusted key then cannot upload.
 A server without `--require-signatures` also verifies the signature of an
 archive that has one. It refuses a signature from a key that it does not
 know. On such a server, an upload with no signature passes.
+
+### How the compiler checks a package
+
+The compiler also checks the author, with the same two lists of keys. It makes
+the check before it fetches a dependency or runs code of the package. It makes
+the check again when it stores the build.
+
+- The compiler builds no package of a revoked or unknown author. The build
+  status is `failed`, and the build error gives the reason.
+- A revoke during a build has the same result. The compiler does not store the
+  build, and the version does not go into service.
+- The compiler signs each build with the
+  [builder key](../security/manage-builder-keys/) of the tenant. With
+  `--require-signatures`, it stores no build without a signature.
+
+A build that the server starts gets the settings and the trusted keys from the
+server at its start. A revoke during such a build does not stop that build. The
+load check of a server with `--require-signatures` then refuses the package.
+
+Give a compiler that you run yourself the same settings as the server:
+`--require-signatures` and, if the server has it, `--verification-org-id`. The
+Helm chart does this for its compiler.
 
 ### How the server checks a package at load
 
@@ -147,6 +173,15 @@ database of the server. See the
 
 ### 3. Start the server with signatures required
 
+Set the server key first. Keep a copy in your secret store, and use the same
+value at each start and on each replica:
+
+```sh
+export CLOACINA_SECRET_KEK="$(openssl rand -base64 32)"
+```
+
+If the server already has a value, do not change it. Then start the server:
+
 ```sh
 cloacinactl server start --bind 127.0.0.1:8080 --database-url "$DATABASE_URL" \
   --require-signatures
@@ -154,7 +189,10 @@ cloacinactl server start --bind 127.0.0.1:8080 --database-url "$DATABASE_URL" \
 
 If you did step 2, also add `--verification-org-id "$VERIFICATION_ORG_ID"`.
 For systemd and containers, set `CLOACINA_REQUIRE_SIGNATURES=true` in its
-place.
+place. For the Helm chart, set `server.requireSignatures=true`, and set
+`CLOACINA_SECRET_KEK` from a Secret in `server.extraEnv`.
+
+If you run `cloacina-compiler` yourself, start it with the same flags.
 
 ### 4. Sign your packages when you publish them
 
@@ -162,7 +200,7 @@ place.
 cloacinactl --profile prod package publish ./my-workflow --sign release-key.pem
 ```
 
-The server registers the package only after it verifies the signature. `cloacina-compiler` does not sign what it builds. See
+The server registers the package only after it verifies the signature. See
 [Package signing](../security/package-signing/#sign-and-publish-a-package-with-cloacinactl).
 
 ### 5. Make sure that the requirement works

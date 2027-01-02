@@ -99,16 +99,18 @@ async fn check_archive_finds_what_an_upload_refuses() {
 }
 
 #[cfg(feature = "sqlite")]
-mod stored {
+pub(in super::super) mod stored {
     use super::*;
     use crate::UniversalUuid;
     use crate::database::Database;
     use crate::registry::traits::WorkflowRegistry as _;
     use diesel::connection::SimpleConnection;
+    use parking_lot::Mutex;
+    use std::sync::Arc;
 
     /// What a [`TestStore`] does after it stores an archive.
     #[derive(Clone)]
-    enum AfterPut {
+    pub(in super::super::super) enum AfterPut {
         Nothing,
         /// The process stops here: the call does not come back.
         Stop,
@@ -119,7 +121,7 @@ mod stored {
     /// The blob store of the database, with an event between the put of the
     /// archive and the transaction.
     #[derive(Clone)]
-    struct TestStore {
+    pub(in super::super::super) struct TestStore {
         inner: PackageBlobStore,
         keys: Arc<DbKeyManager>,
         after_put: Arc<Mutex<AfterPut>>,
@@ -163,20 +165,20 @@ mod stored {
         }
     }
 
-    struct Fixture {
-        registry: WorkflowRegistryImpl<TestStore>,
-        keys: Arc<DbKeyManager>,
-        after_put: Arc<Mutex<AfterPut>>,
-        org: UniversalUuid,
-        db: Database,
+    pub(in super::super::super) struct Fixture {
+        pub(in super::super::super) registry: WorkflowRegistryImpl<TestStore>,
+        pub(in super::super::super) keys: Arc<DbKeyManager>,
+        pub(in super::super::super) after_put: Arc<Mutex<AfterPut>>,
+        pub(in super::super::super) org: UniversalUuid,
+        pub(in super::super::super) db: Database,
     }
 
     impl Fixture {
-        async fn new(required: bool) -> Self {
+        pub(in super::super::super) async fn new(required: bool) -> Self {
             Self::with_database(crate::database::test_database().await, required)
         }
 
-        fn with_database(db: Database, required: bool) -> Self {
+        pub(in super::super::super) fn with_database(db: Database, required: bool) -> Self {
             let keys = Arc::new(DbKeyManager::new(DAL::new(db.clone())));
             let after_put = Arc::new(Mutex::new(AfterPut::Nothing));
             let org = UniversalUuid::new_v4();
@@ -187,11 +189,7 @@ mod stored {
             };
             let registry = WorkflowRegistryImpl::new(store, db.clone())
                 .unwrap()
-                .author_trust(AuthorTrust {
-                    org_ids: vec![org],
-                    database: db.clone(),
-                    required,
-                });
+                .author_trust(AuthorTrust::of_database(vec![org], db.clone(), required));
             Self {
                 registry,
                 keys,
@@ -201,12 +199,12 @@ mod stored {
             }
         }
 
-        async fn trust(&self, key: &GeneratedKeypair) -> UniversalUuid {
+        pub(in super::super::super) async fn trust(&self, key: &GeneratedKeypair) -> UniversalUuid {
             let trusted = self.keys.trust_public_key(self.org, &key.public_key, None);
             trusted.await.unwrap().id
         }
 
-        async fn sql(&self, sql: &'static str) {
+        pub(in super::super::super) async fn sql(&self, sql: &'static str) {
             let conn = self.db.get_sqlite_connection().await.unwrap();
             conn.interact(move |conn| conn.batch_execute(sql))
                 .await
@@ -494,6 +492,8 @@ mod stored {
             )
             .await
             .unwrap();
+        f.sql("DELETE FROM catalog_versions; DELETE FROM catalog_packages;")
+            .await;
         for archive in [archive, source_package("jobs", "1.0.0", "// two\n", None)] {
             let error = f.registry.publish_package(archive).await.unwrap_err();
             assert!(

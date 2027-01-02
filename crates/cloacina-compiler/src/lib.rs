@@ -83,11 +83,11 @@ mod test_script;
 mod toolchain;
 
 pub use build::{BuildOutcome, execute_build};
-pub use builder_key::builder_key_from_env;
+pub use builder_key::{author_source, given_builder_key};
 pub use cloacina_workflow_plugin::python_vendor::WheelSource;
 pub use config::{
-    BuildRlimits, CompilerConfig, DEFAULT_BUILD_RLIMIT_MEM, DEFAULT_BUILD_RLIMIT_PROCS,
-    DEFAULT_DESCRIBE_TIMEOUT_S, SCCACHE_CHILD_ENV, sccache_child_env,
+    AuthorSource, BuildRlimits, BuilderKeySource, CompilerConfig, DEFAULT_BUILD_RLIMIT_MEM,
+    DEFAULT_BUILD_RLIMIT_PROCS, DEFAULT_DESCRIBE_TIMEOUT_S, SCCACHE_CHILD_ENV, sccache_child_env,
 };
 pub use describe::{DESCRIBE_MODE, install_extra_ca_bundle, run_child as run_describe_child};
 pub use fetch::{FetchOnly, MaintenanceFetchEnd};
@@ -114,7 +114,7 @@ use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 // Cognitive complexity 29 (limit 25), 8 with no tracing macro calls. Clippy
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
-pub async fn run(mut config: CompilerConfig) -> Result<()> {
+pub async fn run(config: CompilerConfig) -> Result<()> {
     let log_guard = install_logging(&config)?;
 
     // Install the Prometheus recorder before any metric emit fires.
@@ -180,13 +180,13 @@ pub async fn run(mut config: CompilerConfig) -> Result<()> {
     ));
 
     let on_missing = status.clone();
-    let (registry, database) =
-        open_registry(&config, schema_wait::MissingSchema::Wait, move || {
-            on_missing.schema_missing()
-        })
-        .await?;
+    let database = open_database(&config, schema_wait::MissingSchema::Wait, move || {
+        on_missing.schema_missing()
+    })
+    .await?;
+    let keys = builder_key::service_keys(&config, &database).await?;
+    let registry = open_registry(&database, keys)?;
     status.ready(Arc::clone(&registry));
-    config.builder_key = builder_key::own_builder_key(&config, &database).await;
 
     let signal_shutdown = shutdown.clone();
     tokio::spawn(async move {
@@ -214,15 +214,13 @@ pub async fn run(mut config: CompilerConfig) -> Result<()> {
     Ok(())
 }
 
-/// Open the database of the compiler schema, wait for the migration of the
-/// server, and make the registry. It returns the registry and the database
-/// handle.
-async fn open_registry(
+/// Open the database of the compiler schema, and wait for the migration of the
+/// server.
+async fn open_database(
     config: &CompilerConfig,
     missing: schema_wait::MissingSchema,
     on_missing: impl FnOnce(),
-) -> Result<(Arc<WorkflowRegistryImpl<PackageBlobStore>>, Database)> {
-    // Registry is shared between the build loop and the /v1/status endpoint.
+) -> Result<Database> {
     // CLOACINA-T-0779: a tenant-scoped compiler binds to that tenant's Postgres
     // schema (build isolation — it claims/builds ONLY that tenant's packages).
     let database = match &config.tenant_schema {
@@ -269,15 +267,23 @@ async fn open_registry(
     schema_wait::wait_for_schema(&database, &schema_wait::WaitSettings::default())
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
+    Ok(database)
+}
+
+/// The registry, with the keys of this compiler. The build loop and the
+/// `/v1/status` endpoint share it.
+fn open_registry(
+    database: &Database,
+    keys: builder_key::Keys,
+) -> Result<Arc<WorkflowRegistryImpl<PackageBlobStore>>> {
     let storage = PackageBlobStore::new(database.clone());
-    // CLOACINA-T-0780: a per-target compiler needs a DAL handle for the scan-and-fill
-    // (the registry move below consumes `database`).
-    let db_for_target = database.clone();
-    let registry = Arc::new(
-        WorkflowRegistryImpl::new(storage, database)
-            .map_err(|e| anyhow::anyhow!("failed to construct workflow registry: {e}"))?,
-    );
-    Ok((registry, db_for_target))
+    let registry = WorkflowRegistryImpl::new(storage, database.clone())
+        .map_err(|e| anyhow::anyhow!("failed to construct workflow registry: {e}"))?;
+    Ok(Arc::new(
+        registry
+            .author_trust(keys.authors)
+            .builder_key(keys.builder),
+    ))
 }
 
 /// Run one one-shot mode and end (CLOACINA-T-1408): `--build-id` or
@@ -294,7 +300,8 @@ pub async fn run_one_shot(config: CompilerConfig, mode: OneShot) -> Result<u8> {
         compiler_instance_id = %config.compiler_instance_id,
         "cloacina-compiler starting in one-shot mode"
     );
-    let (registry, _) = open_registry(&config, schema_wait::MissingSchema::Fail, || {}).await?;
+    let database = open_database(&config, schema_wait::MissingSchema::Fail, || {}).await?;
+    let registry = open_registry(&database, builder_key::job_keys(&config, &database).await?)?;
     let result = match mode {
         OneShot::BuildId(package_id) => run_build_id(registry, package_id, &config)
             .await

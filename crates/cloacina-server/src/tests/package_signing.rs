@@ -540,12 +540,22 @@ fn tenant_reconciler(
         .with_runtime(Arc::new(cloacina::Runtime::empty()))
 }
 
-/// Marks the package as built, as the compiler does. Then the reconciler loads
-/// it.
-async fn mark_built(tenant: &str, package_id: uuid::Uuid) {
+/// Marks the package as built, as the compiler does, with the trusted keys of
+/// the tenant. Then the reconciler loads it. A package with no signature passes
+/// here: the tests of the load check need it.
+async fn mark_built(state: &AppState, tenant: &str, package_id: uuid::Uuid) {
     let database = tenant_database(tenant);
+    let config = SecurityConfig {
+        require_signatures: false,
+        ..state.security_config.clone()
+    };
     let registry = DAL::new(database.clone())
-        .workflow_registry(cloacina::dal::PackageBlobStore::new(database));
+        .workflow_registry(cloacina::dal::PackageBlobStore::new(database))
+        .author_trust(AuthorTrust::of_tenant(
+            tenant,
+            state.database.clone(),
+            &config,
+        ));
     registry.claim_next_build().await.expect("claim the build");
     registry
         .mark_build_success(package_id, Vec::new())
@@ -588,7 +598,7 @@ async fn a_signed_package_passes_the_load_check_and_is_refused_after_a_revoke_an
     // The upload started the tenant's runner. Stop it: the test drives its
     // own reconciler, with the same config.
     let _ = state.tenant_runners.shutdown_all().await;
-    mark_built(&tenant, package_id).await;
+    mark_built(&state, &tenant, package_id).await;
 
     let result = tenant_reconciler(&state, &tenant, None)
         .reconcile()
@@ -826,8 +836,8 @@ fn t1119_document() -> cloacina::registry::PackageDescription {
 }
 
 /// Marks the package as built and stores its document, as the compiler does.
-async fn mark_built_described(tenant: &str, package_id: uuid::Uuid) {
-    mark_built(tenant, package_id).await;
+async fn mark_built_described(state: &AppState, tenant: &str, package_id: uuid::Uuid) {
+    mark_built(state, tenant, package_id).await;
     let database = tenant_database(tenant);
     let registry = DAL::new(database.clone())
         .workflow_registry(cloacina::dal::PackageBlobStore::new(database));
@@ -855,7 +865,7 @@ async fn upload_signed_described(
     let package_id =
         uuid::Uuid::parse_str(answer.1["package_id"].as_str().expect("package id")).expect("uuid");
     let _ = state.tenant_runners.shutdown_all().await;
-    mark_built_described(tenant, package_id).await;
+    mark_built_described(state, tenant, package_id).await;
     package_id
 }
 
@@ -1449,7 +1459,7 @@ async fn a_revoke_cancels_the_runs_of_a_replaced_version_and_no_run_of_the_later
     let later =
         uuid::Uuid::parse_str(answer.1["package_id"].as_str().expect("package id")).expect("uuid");
     let _ = state.tenant_runners.shutdown_all().await;
-    mark_built_described(&tenant, later).await;
+    mark_built_described(&state, &tenant, later).await;
     let result = reconciler.reconcile().await.expect("reconcile");
     assert_eq!(result.packages_loaded, vec![later], "{result:?}");
     let new_runs = [
@@ -1734,7 +1744,7 @@ async fn an_unsigned_package_put_into_a_tenant_is_refused_at_load() {
         .register_workflow_package(bytes.clone())
         .await
         .expect("register");
-    mark_built(&tenant, package_id).await;
+    mark_built(&state, &tenant, package_id).await;
 
     // No signature.
     let result = tenant_reconciler(&state, &tenant, None)
@@ -1752,11 +1762,7 @@ async fn an_unsigned_package_put_into_a_tenant_is_refused_at_load() {
         .trust_public_key(org, &keypair.public_key, None)
         .await
         .expect("trust");
-    let mut registry = registry.author_trust(AuthorTrust {
-        org_ids: vec![org],
-        database,
-        required: true,
-    });
+    let mut registry = registry.author_trust(AuthorTrust::of_database(vec![org], database, true));
     let again = registry
         .register_workflow_package(sign(&bytes, &keypair))
         .await

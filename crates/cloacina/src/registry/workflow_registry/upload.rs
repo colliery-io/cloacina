@@ -18,7 +18,7 @@
 //! (CLOACINA-T-1780, CLOACINA-D-0029).
 //!
 //! The catalog of fidius checks the archive, stores its bytes and calls
-//! [`UploadIndex`]. This index writes the version, its row in the build queue
+//! [`UploadSteps`]. They write the version, its row in the build queue
 //! and the end of the earlier candidate in one transaction. So a process that
 //! stops at any step leaves no version without a row in the queue.
 //!
@@ -26,7 +26,6 @@
 //! names, and no user sees them.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -34,13 +33,13 @@ use cloacina_workflow_plugin::unpack_limit::{unpack_options, unpack_package};
 use cloacina_workflow_plugin::{BuildPolicy, CloacinaMetadata};
 use diesel::prelude::*;
 use fidius_catalog::{
-    BlobRef, Build, Catalog, CatalogError, CatalogIndex, Digest, Entry, FileBlobStore, FileIndex,
-    Listed, Name, Package, PackageId, Published, Versioning,
+    BlobRef, Catalog, CatalogError, Digest, Entry, FileBlobStore, FileIndex, PackageId, Published,
+    Versioning,
 };
 use fidius_core::package::{PackageManifest, package_digest};
-use parking_lot::Mutex;
 use uuid::Uuid;
 
+use super::index::{Failure, IndexSteps, StepIndex};
 use super::{WorkflowRegistryImpl, digest_of};
 use crate::dal::unified::DAL;
 use crate::dal::unified::models::NewUnifiedWorkflowPackage;
@@ -126,7 +125,7 @@ fn unpack(archive: &[u8]) -> Result<Unpacked, RegistryError> {
     })
 }
 
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, RegistryError> + Send + 'static,
 ) -> Result<T, RegistryError> {
     tokio::task::spawn_blocking(work)
@@ -196,7 +195,7 @@ pub async fn check_archive(archive: Vec<u8>) -> Result<(), RegistryError> {
     }
 }
 
-fn package_id(name: &str, version: &str) -> Result<PackageId, RegistryError> {
+pub(super) fn package_id(name: &str, version: &str) -> Result<PackageId, RegistryError> {
     Ok(PackageId {
         namespace: NAMESPACE.parse().map_err(refused)?,
         name: name.parse().map_err(refused)?,
@@ -228,10 +227,9 @@ macro_rules! version_row {
     };
 }
 
-/// The index of one upload. Its `publish` also writes what cloacina needs for
-/// the new version. Each other call goes to the plain index.
-struct UploadIndex {
-    catalog: PackageIndex,
+/// What the index does for an upload: its `publish` also writes what cloacina
+/// needs for the new version.
+struct UploadSteps {
     dal: DAL,
     trust: AuthorTrust,
     digest: [u8; 32],
@@ -239,17 +237,10 @@ struct UploadIndex {
     /// The row of the version in the registry. The transaction sets its
     /// `registry_id`.
     row: NewUnifiedWorkflowPackage,
-    /// The error that a [`CatalogError`] cannot carry.
-    failure: Arc<Mutex<Option<RegistryError>>>,
+    failure: Failure,
 }
 
-impl UploadIndex {
-    fn fail(&self, error: RegistryError) -> CatalogError {
-        let text = error.to_string();
-        *self.failure.lock() = Some(error);
-        CatalogError::storage("store the upload", std::io::Error::other(text))
-    }
-
+impl UploadSteps {
     /// The version, its row in the build queue and the end of the earlier
     /// candidate, in one transaction (CLOACINA-T-1018, CLOACINA-T-1780).
     ///
@@ -282,77 +273,29 @@ impl UploadIndex {
 }
 
 #[async_trait]
-impl CatalogIndex for UploadIndex {
-    async fn publish(&self, entry: &Entry) -> Result<Published, CatalogError> {
+impl IndexSteps for UploadSteps {
+    async fn publish(&self, _: &PackageIndex, entry: &Entry) -> Result<Published, CatalogError> {
         check_author_again(&self.trust, &self.digest, self.signature.as_deref())
             .await
-            .map_err(|e| self.fail(e))?;
+            .map_err(|e| self.failure.set(e))?;
         self.insert(entry).await.map_err(|e| match e {
             CatalogFailure::Catalog(e) => e,
             // A row with this name and version and with no entry.
             CatalogFailure::Database(diesel::result::Error::DatabaseError(
                 diesel::result::DatabaseErrorKind::UniqueViolation,
                 _,
-            )) => self.fail(RegistryError::PackageExists {
+            )) => self.failure.set(RegistryError::PackageExists {
                 package_name: entry.id.name.to_string(),
                 version: entry.id.version.to_string(),
             }),
             CatalogFailure::Database(e) => CatalogError::storage("store the upload", e),
         })
     }
-
-    async fn add_build(&self, id: &PackageId, build: &Build) -> Result<(), CatalogError> {
-        self.catalog.add_build(id, build).await
-    }
-
-    async fn list(&self, namespace: &Name) -> Result<Vec<Listed>, CatalogError> {
-        self.catalog.list(namespace).await
-    }
-
-    async fn resolve(
-        &self,
-        namespace: &Name,
-        name: &Name,
-        version: Option<&Name>,
-    ) -> Result<Entry, CatalogError> {
-        self.catalog.resolve(namespace, name, version).await
-    }
-
-    async fn activate(&self, id: &PackageId) -> Result<(), CatalogError> {
-        self.catalog.activate(id).await
-    }
-
-    async fn deactivate(&self, namespace: &Name, name: &Name) -> Result<(), CatalogError> {
-        self.catalog.deactivate(namespace, name).await
-    }
-
-    async fn remove(&self, id: &PackageId) -> Result<(), CatalogError> {
-        self.catalog.remove(id).await
-    }
-
-    async fn package(&self, namespace: &Name, name: &Name) -> Result<Package, CatalogError> {
-        self.catalog.package(namespace, name).await
-    }
-
-    async fn set_versioning(
-        &self,
-        namespace: &Name,
-        name: &Name,
-        versioning: Versioning,
-    ) -> Result<(), CatalogError> {
-        self.catalog
-            .set_versioning(namespace, name, versioning)
-            .await
-    }
-
-    async fn blobs_in_use(&self) -> Result<std::collections::BTreeSet<Digest>, CatalogError> {
-        self.catalog.blobs_in_use().await
-    }
 }
 
 /// Who signed a package. `None` for a package with no signature, when the trust
 /// does not need one.
-async fn check_author(
+pub(super) async fn check_author(
     trust: &AuthorTrust,
     digest: &[u8; 32],
     signature: Option<&[u8]>,
@@ -389,7 +332,7 @@ async fn check_author(
 
 /// The same check directly before the transaction: a revoke can come after the
 /// first one. It writes an event in the audit log only for a refusal.
-async fn check_author_again(
+pub(super) async fn check_author_again(
     trust: &AuthorTrust,
     digest: &[u8; 32],
     signature: Option<&[u8]>,
@@ -498,11 +441,11 @@ fn metadata_before_build(manifest: &PackageManifest<CloacinaMetadata>) -> Packag
     }
 }
 
-fn database_error(error: impl ToString) -> RegistryError {
+pub(super) fn database_error(error: impl ToString) -> RegistryError {
     RegistryError::Database(format!("Database error: {}", error.to_string()))
 }
 
-fn catalog_failure(error: CatalogFailure) -> RegistryError {
+pub(super) fn catalog_failure(error: CatalogFailure) -> RegistryError {
     match error {
         CatalogFailure::Catalog(e) => e.into(),
         CatalogFailure::Database(e) => database_error(e),
@@ -564,9 +507,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let id = row.id.0;
         let keys = self.author_trust.verifying_keys().await;
         let keys = keys.map_err(|e| RegistryError::Internal(e.to_string()))?;
-        let failure = Arc::new(Mutex::new(None));
-        let index = UploadIndex {
-            catalog: PackageIndex::new(self.database.clone()),
+        let failure = Failure::default();
+        let steps = UploadSteps {
             dal: DAL::new(self.database.clone()),
             trust: self.author_trust.clone(),
             digest: package.digest,
@@ -576,7 +518,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         };
         let catalog = Catalog::builder()
             .namespace(NAMESPACE)
-            .index(index)
+            .index(StepIndex::new(&self.database, steps))
             .blobs(self.storage.clone())
             // An upload loads nothing, so this folder stays empty.
             .cache(package.dir.join("cache"))
@@ -594,8 +536,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             Err(e) => Err(e),
         };
         let published = published.map_err(|e| {
-            let failure = failure.lock().take();
-            failure.unwrap_or_else(|| refusal(e, package.name(), package.version()))
+            let refused = failure.take();
+            refused.unwrap_or_else(|| refusal(e, package.name(), package.version()))
         })?;
         let id = match published.published {
             Published::New => id,
@@ -830,22 +772,34 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let Some((name, version)) = key else {
             return Ok(None);
         };
-        let id = package_id(&name, &version)?;
+        let Some((entry, signature)) = self.stored_entry(&name, &version).await? else {
+            return Ok(None);
+        };
+        Ok((entry.archive.digest == archive).then(|| (*entry.digest.as_bytes(), signature)))
+    }
+
+    /// The entry of a version, and the signature of its author. `None` when the
+    /// catalog does not have the version.
+    pub(super) async fn stored_entry(
+        &self,
+        name: &str,
+        version: &str,
+    ) -> Result<Option<(Entry, Option<Vec<u8>>)>, RegistryError> {
+        // A release before 0.16.0 stored versions that are not semver.
+        let Ok(id) = package_id(name, version) else {
+            return Ok(None);
+        };
         let dal = self.dal();
         let found = crate::interact_on_backend!(dal, |conn| {
             let entry = conn.require_version(&id)?.entry()?;
             let signature: Option<UniversalBinary> = version_row!(id)
                 .select(catalog_versions::author_signature)
                 .first(conn)?;
-            Ok::<_, CatalogFailure>((entry, signature))
+            Ok::<_, CatalogFailure>((entry, signature.map(UniversalBinary::into_inner)))
         });
         match found {
-            Ok((entry, signature)) if entry.archive.digest == archive => Ok(Some((
-                *entry.digest.as_bytes(),
-                signature.map(UniversalBinary::into_inner),
-            ))),
-            Ok(_)
-            | Err(CatalogFailure::Catalog(
+            Ok(found) => Ok(Some(found)),
+            Err(CatalogFailure::Catalog(
                 CatalogError::PackageNotFound { .. } | CatalogError::VersionNotFound { .. },
             )) => Ok(None),
             Err(e) => Err(catalog_failure(e)),

@@ -75,6 +75,8 @@ cloacina-build = { workspace = true }
 # The tests use the items of the `test-support` feature (CLOACINA-T-1435).
 cloacina = { workspace = true, features = ["test-support"] }
 serial_test = "4"
+# CLOACINA-T-1781: the tests read a signed build as a loader does.
+fidius-catalog = { workspace = true }
 serde = "1.0"
 async-trait = "0.1"
 

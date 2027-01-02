@@ -368,6 +368,27 @@ struct Cli {
     /// start. It grants no egress.
     #[arg(long, env = "CLOACINA_EXTRA_CA_BUNDLE", value_name = "PATH")]
     extra_ca_bundle: Option<PathBuf>,
+
+    /// Build only packages with the signature of a trusted author, and sign
+    /// each build. Give the compiler the same value as the server. The compiler
+    /// does not start with this flag when it has no builder key. It always
+    /// checks a signature that is there. A build that the server starts gets
+    /// this setting from the server.
+    #[arg(long, env = "CLOACINA_REQUIRE_SIGNATURES")]
+    require_signatures: bool,
+
+    /// The verification org of the server: the trusted keys of this owner count
+    /// for the packages of each tenant. Give the compiler the same value as the
+    /// server.
+    #[arg(long, env = "CLOACINA_VERIFICATION_ORG_ID", value_name = "UUID")]
+    verification_org_id: Option<uuid::Uuid>,
+
+    /// A file with the builder key of the tenant, as `cloacina-server
+    /// builder-key export` writes it. An empty file means that the server has no
+    /// key: the builds then have no signature. `CLOACINA_BUILDER_KEY` wins over
+    /// the file. With neither, the compiler keeps its own key in its home folder.
+    #[arg(long, env = "CLOACINA_BUILDER_KEY_FILE", value_name = "PATH")]
+    builder_key_file: Option<PathBuf>,
 }
 
 /// Parse a byte size with an optional `K`, `M` or `G` suffix (base 1024).
@@ -580,7 +601,12 @@ async fn serve() -> Result<std::process::ExitCode> {
         describe_program: None,
         sccache_env,
         fetched: None,
-        builder_key: cloacina_compiler::builder_key_from_env()?,
+        builder_key: cloacina_compiler::given_builder_key(cli.builder_key_file.as_deref())?,
+        authors: cloacina_compiler::author_source(cloacina::security::SecurityConfig {
+            require_signatures: cli.require_signatures,
+            verification_org_id: cli.verification_org_id.map(cloacina::UniversalUuid),
+            ..Default::default()
+        })?,
     };
 
     match one_shot {

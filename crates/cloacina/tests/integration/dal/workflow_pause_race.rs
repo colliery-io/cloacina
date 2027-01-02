@@ -26,18 +26,18 @@ const WORKFLOW: &str = "pause-race";
 /// The change to version 2, as the end of its build writes it, for a workflow
 /// that was paused before.
 const CHANGE_TO_VERSION_2: &[&str] = &[
-    "UPDATE workflow_packages SET superseded = TRUE WHERE version = '1'",
-    "UPDATE workflow_packages SET build_status = 'success', paused = TRUE WHERE version = '2'",
+    "UPDATE workflow_packages SET superseded = TRUE WHERE version = '1.0.0'",
+    "UPDATE workflow_packages SET build_status = 'success', paused = TRUE WHERE version = '2.0.0'",
 ];
 
 #[tokio::test]
 async fn a_resume_during_the_change_of_the_version_goes_to_the_new_one() {
     on_each_database(async |backend, dal| {
         let registry = registry(&dal);
-        let first = upload(&dal, WORKFLOW, "1").await;
+        let first = upload(&dal, WORKFLOW, "1.0.0").await;
         build(&dal, first).await;
         registry.set_workflow_paused(WORKFLOW, true).await.unwrap();
-        let second = upload(&dal, WORKFLOW, "2").await;
+        let second = upload(&dal, WORKFLOW, "2.0.0").await;
 
         let resumed = while_held(
             &dal,
@@ -58,16 +58,16 @@ async fn a_resume_during_the_change_of_the_version_goes_to_the_new_one() {
 async fn a_change_of_the_version_sees_a_resume_that_came_first() {
     on_each_database(async |backend, dal| {
         let registry = registry(&dal);
-        let first = upload(&dal, WORKFLOW, "1").await;
+        let first = upload(&dal, WORKFLOW, "1.0.0").await;
         build(&dal, first).await;
         registry.set_workflow_paused(WORKFLOW, true).await.unwrap();
-        let second = upload(&dal, WORKFLOW, "2").await;
+        let second = upload(&dal, WORKFLOW, "2.0.0").await;
         let claimed = registry.claim_next_build().await.unwrap().unwrap();
         assert_eq!(claimed.id, second);
 
         let built = while_held(
             &dal,
-            &["UPDATE workflow_packages SET paused = FALSE WHERE version = '1'"],
+            &["UPDATE workflow_packages SET paused = FALSE WHERE version = '1.0.0'"],
             registry.mark_build_success(second, Vec::new()),
         )
         .await;

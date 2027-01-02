@@ -170,6 +170,21 @@ Options:
           
           [env: CLOACINA_EXTRA_CA_BUNDLE=]
 
+      --require-signatures
+          Build only packages with the signature of a trusted author, and sign each build. Give the compiler the same value as the server. Or `[compiler].require_signatures = true`
+          
+          [env: CLOACINA_REQUIRE_SIGNATURES=]
+
+      --verification-org-id <UUID>
+          The verification org of the server: the trusted keys of this owner count for the packages of each tenant. Give the compiler the same value as the server. Overrides `[compiler].verification_org_id`
+          
+          [env: CLOACINA_VERIFICATION_ORG_ID=]
+
+      --builder-key-file <PATH>
+          A file with the builder key of the tenant, as `cloacina-server builder-key export` writes it. Overrides `[compiler].builder_key_file`
+          
+          [env: CLOACINA_BUILDER_KEY_FILE=]
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -257,5 +272,11 @@ Options:
           Daily log files to keep; `0` keeps all. Overrides `[compiler].log_retention_days`
       --extra-ca-bundle <PATH>
           A PEM file of CA certificates that WASM plugins' outbound HTTPS calls trust in addition to the public roots. Overrides `[compiler].extra_ca_bundle` [env: CLOACINA_EXTRA_CA_BUNDLE=]
+      --require-signatures
+          Build only packages with the signature of a trusted author, and sign each build. Give the compiler the same value as the server. Or `[compiler].require_signatures = true` [env: CLOACINA_REQUIRE_SIGNATURES=]
+      --verification-org-id <UUID>
+          The verification org of the server: the trusted keys of this owner count for the packages of each tenant. Give the compiler the same value as the server. Overrides `[compiler].verification_org_id` [env: CLOACINA_VERIFICATION_ORG_ID=]
+      --builder-key-file <PATH>
+          A file with the builder key of the tenant, as `cloacina-server builder-key export` writes it. Overrides `[compiler].builder_key_file` [env: CLOACINA_BUILDER_KEY_FILE=]
   -h, --help
           Print help (see more with '--help')

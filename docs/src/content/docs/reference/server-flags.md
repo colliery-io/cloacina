@@ -89,7 +89,7 @@ Check a tenants file and exit: 0 when it is valid, 1 with every error when it is
 
 List, change or revoke the builder keys of a tenant, and exit. The compiler signs the builds of the tenant with them. The command needs the database URL of the server.
 
-Commands: [`list`](#cloacina-server-builder-key-list), [`rotate`](#cloacina-server-builder-key-rotate), [`revoke`](#cloacina-server-builder-key-revoke).
+Commands: [`list`](#cloacina-server-builder-key-list), [`rotate`](#cloacina-server-builder-key-rotate), [`revoke`](#cloacina-server-builder-key-revoke), [`export`](#cloacina-server-builder-key-export).
 
 ## cloacina-server builder-key list
 
@@ -115,6 +115,16 @@ Stop the trust in an old builder key or in the key of a compiler. The builds tha
 |------|----------------------|---------|-------------|
 | <a id="cloacina-server-builder-key-revoke--tenant"></a>`--tenant <TENANT>` | — | — | The name of the tenant.<br><br>Required. |
 | <a id="cloacina-server-builder-key-revoke--key-id"></a>`--key-id <KEY_ID>` | — | — | The id of the key, from `builder-key list`.<br><br>Required. |
+
+## cloacina-server builder-key export
+
+Write the current builder key of a tenant to a file, for the `--builder-key-file` of a compiler that runs all the time. Only the user of the command can read the file. The command makes the key when the tenant has none. Without the `CLOACINA_SECRET_KEK` of the server, the tenant has no key, and the file is empty.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacina-server-builder-key-export--tenant"></a>`--tenant <TENANT>` | — | — | The name of the tenant.<br><br>Required. |
+| <a id="cloacina-server-builder-key-export--output"></a>`--output <OUTPUT>` | — | — | The file. The command replaces it.<br><br>Required. |
+| <a id="cloacina-server-builder-key-export--wait-s"></a>`--wait-s <WAIT_S>` | — | `0` | The seconds to try again, for a server that did not make its tables or the tenant yet. 0: one try. |
 
 ## Environment variables with no flag
 

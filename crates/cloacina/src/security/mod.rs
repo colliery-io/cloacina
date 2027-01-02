@@ -44,8 +44,9 @@ pub mod workflow_secret;
 
 pub use builder_key::{
     BUILDER_KEY_ENV, BuilderKey, BuilderKeyError, BuilderKeyInfo, BuilderKeyKind, BuilderKeyStore,
+    key_database,
 };
-pub use cloacina_storage::tenant_org::tenant_org_id;
+pub use cloacina_storage::tenant_org::{author_org_ids, tenant_org_id};
 pub use db_key_manager::DbKeyManager;
 #[cfg(feature = "server-internal")]
 pub use fleet_secret::{
@@ -68,7 +69,7 @@ pub use secret_store::{
     DataKeyState, SecretError, SecretMetadata, SecretStore, dek_associated_data,
     secret_associated_data,
 };
-pub use verification::{Author, AuthorTrust, SecurityConfig, VerificationError};
+pub use verification::{AUTHOR_TRUST_ENV, Author, AuthorTrust, SecurityConfig, VerificationError};
 #[cfg(feature = "server-internal")]
 pub use workflow_secret::{
     WORKFLOW_SECRETS_DIR_ENV, WORKFLOW_SECRETS_ROOT, WorkflowSecretReadError, read_workflow_secret,

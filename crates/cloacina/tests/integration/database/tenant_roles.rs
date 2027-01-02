@@ -758,7 +758,7 @@ async fn a_catalog_and_a_build_role_stay_in_their_tenant() {
 async fn the_builder_keys_are_global_and_a_copied_database_opens_them() {
     use cloacina::dal::DAL;
     use cloacina::database::GLOBAL_SCHEMA;
-    use cloacina::security::{BuilderKey, BuilderKeyStore, tenant_org_id};
+    use cloacina::security::{BuilderKey, BuilderKeyStore, key_database, tenant_org_id};
 
     let (tenant, kek) = (short_name("t1779"), [3; 32]);
     let org = tenant_org_id(&tenant);
@@ -767,9 +767,8 @@ async fn the_builder_keys_are_global_and_a_copied_database_opens_them() {
     create(&admin, &tenant).await.expect("create");
     let own = Database::new_with_schema(&database.url(), "", 1, Some(&tenant));
     let program = async || {
-        BuilderKeyStore::of_program(&database.url(), &own)
-            .await
-            .expect("the store of a program")
+        let keys = key_database(&database.url(), &own).await;
+        BuilderKeyStore::new(DAL::new(keys.expect("the key database of a program")))
     };
 
     // No server: the key goes to the schema of the program.

@@ -714,7 +714,8 @@ mod through_the_compiler {
             describe_program: Some(compiler_bin()),
             sccache_env: Vec::new(),
             fetched: None,
-            builder_key: None,
+            builder_key: Default::default(),
+            authors: Default::default(),
         }
     }
 
@@ -1401,10 +1402,12 @@ static T1074_MARK: extern "C" fn() = {{
         let (name, version, target) = ("compiler-happy-rust", "0.1.0", "other-target");
         let packages = dal.workflow_packages();
         store_old_provider(&registry, name, Some(target)).await;
-        packages
-            .upsert_artifact(name, version, None, target, "old-digest", vec![1])
-            .await
-            .unwrap();
+        assert!(
+            registry
+                .store_target_build(id, target, vec![1])
+                .await
+                .unwrap()
+        );
 
         // The stored library is refused; the rebuilt one is described by the
         // real describe child.

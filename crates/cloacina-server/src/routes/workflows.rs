@@ -257,15 +257,7 @@ fn audit_path(tenant_id: &str) -> String {
 /// verification org of the server (CLOACINA-A-0018). The owner of the tenant
 /// comes first.
 fn author_trust(state: &AppState, tenant_id: &str) -> AuthorTrust {
-    let tenant_org = cloacina::security::tenant_org_id(tenant_id);
-    let server_org = state.security_config.verification_org_id;
-    AuthorTrust {
-        org_ids: std::iter::once(tenant_org)
-            .chain(server_org.filter(|org| *org != tenant_org))
-            .collect(),
-        database: state.database.clone(),
-        required: state.security_config.require_signatures,
-    }
+    AuthorTrust::of_tenant(tenant_id, state.database.clone(), &state.security_config)
 }
 
 /// The answer to a failed registration. A Python package with dependencies

@@ -24,6 +24,8 @@
 //!   `public`;
 //! - Postgres refuses a table that the tenant schema does not have, and does
 //!   not read it from `public`;
+//! - with the keys that the server gives, a build of the role checks the
+//!   author, and stores a signed build in the catalog;
 //! - the role reaches a table that a later migration makes;
 //! - tenant delete drops the role.
 //!
@@ -168,7 +170,7 @@ async fn the_build_role_runs_every_query_of_a_compiler() {
             .map_err(|e| format!("claim: {e}"))?
             .ok_or("nothing claimed")?;
         let (meta, _source) = registry
-            .get_source_for_build(claim.id)
+            .get_package_archive(claim.id)
             .await
             .map_err(|e| format!("source: {e}"))?
             .ok_or("no source")?;
@@ -249,15 +251,8 @@ async fn the_build_role_runs_every_query_of_a_compiler() {
             .find_packages_missing_target_provider(target, None, None)
             .await
             .map_err(|e| format!("missing providers: {e}"))?;
-        dal.workflow_packages()
-            .upsert_artifact(
-                &meta.package_name,
-                &meta.version,
-                None,
-                target,
-                "digest",
-                b"library".to_vec(),
-            )
+        registry
+            .store_target_build(claim.id, target, b"library for the target".to_vec())
             .await
             .map_err(|e| format!("store artifact: {e}"))?;
         // A failed build: the server puts the row back in the queue (as a
@@ -286,6 +281,132 @@ async fn the_build_role_runs_every_query_of_a_compiler() {
     admin_db.close();
 
     outcome.expect("every compiler query succeeds as the build role");
+}
+
+/// A Rust package with the signature of `author`.
+fn signed_rust_package(name: &str, author: &cloacina::crypto::GeneratedKeypair) -> Vec<u8> {
+    let plain = std::fs::read(fixture_path("python-workflow.cloacina")).expect("fixture");
+    let rust = package_signing::repack(&plain, |source| {
+        let manifest = format!(
+            "[package]\nname = \"{name}\"\nversion = \"1.0.0\"\n\
+             interface = \"cloacina-workflow-plugin\"\ninterface_version = 1\n\
+             extension = \"cloacina\"\n\n[metadata]\nlanguage = \"rust\"\n\
+             workflow_name = \"{name}\"\n"
+        );
+        std::fs::write(source.join("package.toml"), manifest).expect("package.toml");
+        std::fs::create_dir_all(source.join("src")).expect("src");
+        std::fs::write(source.join("src/lib.rs"), "").expect("lib.rs");
+    });
+    package_signing::sign(&rust, author)
+}
+
+/// CLOACINA-T-1781: a build of the server has the build role and the keys that
+/// the server gives it. It checks the author before it gets the source. Of two
+/// compilers that end one build at the same time, one stores it: signed, in
+/// the catalog and in service. After a revoke, the keys of the next build
+/// refuse the author.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_build_of_the_server_checks_the_author_and_stores_a_signed_build() {
+    use crate::actuator::compiler::{AdminBuildCredentials, BuildCredentials, BuildKeys};
+    use cloacina::registry::RegistryError;
+    use cloacina::security::{AuthorTrust, DbKeyManager, KeyManager, tenant_org_id};
+
+    let state = test_state().await;
+    let cleanup = Cleanup::new();
+    let admin_db = admin_database();
+    let admin = DatabaseAdmin::new(admin_db.clone());
+    let tenant = make_tenant(&cleanup, &admin, &unique("signed")).await;
+    let org = tenant_org_id(&tenant);
+    let author = cloacina::crypto::generate_signing_keypair();
+    let trusted = DbKeyManager::new(cloacina::dal::DAL::new(state.database.clone()));
+    let key = trusted
+        .trust_public_key(org, &author.public_key, Some("robin"))
+        .await
+        .expect("trust");
+    let credentials =
+        AdminBuildCredentials::new(state.database.clone(), SecurityConfig::require_signatures());
+    let keys = async || BuildKeys {
+        builder: Some(
+            crate::builder_keys::store(&state.database)
+                .ensure(org, &[81; 32])
+                .await
+                .expect("builder key"),
+        ),
+        ..credentials.keys(&tenant).await.expect("keys")
+    };
+
+    let tenant_db =
+        cloacina::Database::try_new_with_schema(TEST_DB_URL, "cloacina", 2, Some(&tenant))
+            .expect("tenant database");
+    let mut server =
+        WorkflowRegistryImpl::new(PackageBlobStore::new(tenant_db.clone()), tenant_db.clone())
+            .expect("registry")
+            .author_trust(AuthorTrust::of_tenant(
+                &tenant,
+                state.database.clone(),
+                &SecurityConfig::require_signatures(),
+            ));
+    let package = signed_rust_package("t1781-jobs", &author);
+    let id = server.register_workflow_package(package).await;
+    let id = id.expect("upload");
+
+    let url = build_url(&admin, &tenant).await;
+    let compiler = |keys: &BuildKeys| {
+        let db = cloacina::Database::try_new_with_schema(&url, "cloacina", 2, Some(&tenant))
+            .expect("build database");
+        WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db)
+            .expect("registry")
+            .author_trust(AuthorTrust::from_text(&keys.authors).expect("author keys"))
+            .builder_key(keys.builder.clone())
+    };
+    let given = keys().await;
+    let compilers = [compiler(&given), compiler(&given)];
+    let claim = compilers[0].claim_next_build().await.expect("claim");
+    assert_eq!(claim.expect("a build").id, id);
+    let folder = tempfile::tempdir().unwrap();
+    for (n, compiler) in compilers.iter().enumerate() {
+        let source = compiler
+            .fetch_source(id, &folder.path().join(n.to_string()))
+            .await
+            .expect("source");
+        assert!(source.dir.join("src/lib.rs").is_file());
+    }
+
+    let (one, two) = tokio::join!(
+        compilers[0].mark_build_success(id, b"library".to_vec()),
+        compilers[1].mark_build_success(id, b"library".to_vec()),
+    );
+    assert!(one.is_ok() != two.is_ok(), "{one:?} {two:?}");
+    let lost = one.and(two).unwrap_err().to_string();
+    assert!(lost.contains("stale build claim"), "{lost}");
+    // The SHA-256 of the library is in the entry.
+    let rows = diesel::sql_query(format!(
+        "SELECT COUNT(*) AS n FROM {tenant}.catalog_versions \
+         WHERE active AND jsonb_array_length(entry::jsonb -> 'builds') = 1 \
+         AND entry::text LIKE '%{}%'",
+        "b718f1354f7247312eca086d9a024afe5fa717ddea5adeddd6f12bcf945b2e8c"
+    ))
+    .get_result::<Count>(&mut admin_connection())
+    .expect("catalog");
+    assert_eq!(rows.n, 1, "one signed build in service");
+
+    trusted
+        .revoke_trusted_key(org, key.id)
+        .await
+        .expect("revoke");
+    let refused = compiler(&keys().await)
+        .fetch_source(id, &folder.path().join("late"))
+        .await;
+    assert!(
+        matches!(&refused, Err(RegistryError::AuthorRefused { code, .. }) if *code == "signer_revoked"),
+        "{refused:?}"
+    );
+    assert!(!folder.path().join("late").exists());
+
+    tenant_db.close();
+    drop_tenants(&admin, &[&tenant]).await;
+    admin_db.close();
 }
 
 /// CLOACINA-T-1087: the schema check of the compiler at start, as the build

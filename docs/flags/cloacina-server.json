@@ -1125,6 +1125,71 @@
       "hidden": false,
       "name": "revoke",
       "path": "cloacina-server builder-key revoke"
+    },
+    {
+      "about": "Write the current builder key of a tenant to a file, for the `--builder-key-file` of a compiler that runs all the time. Only the user of the command can read the file. The command makes the key when the tenant has none. Without the `CLOACINA_SECRET_KEK` of the server, the tenant has no key, and the file is empty",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "The name of the tenant",
+          "hidden": false,
+          "id": "tenant",
+          "long": "tenant",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANT"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "The file. The command replaces it",
+          "hidden": false,
+          "id": "output",
+          "long": "output",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "OUTPUT"
+          ]
+        },
+        {
+          "default": "0",
+          "env": null,
+          "global": false,
+          "help": "The seconds to try again, for a server that did not make its tables or the tenant yet. 0: one try",
+          "hidden": false,
+          "id": "wait_s",
+          "long": "wait-s",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "WAIT_S"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "export",
+      "path": "cloacina-server builder-key export"
     }
   ]
 }
