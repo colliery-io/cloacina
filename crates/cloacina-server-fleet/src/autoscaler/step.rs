@@ -303,8 +303,8 @@ pub struct StepInputs<'a> {
 ///
 /// The pool `default` has the agent limit of the tenant as its max. Its min is
 /// the floor ([`ScaleConfig::floor`]), and at least 1 for a tenant with poll
-/// triggers or reactors. The min holds also when the limit is below it. While a
-/// reactor waits for an agent of the right platform, the min is one more
+/// triggers or reactors. The min holds also when the limit is below it. While no
+/// live agent is of the right platform for a reactor or a poll, the min is one more
 /// ([`crate::fleet_poll_dispatcher::default_pool_bounds`]).
 /// Another pool has its own `min_agents` and `max_agents`
 /// (`other_pool_bounds`).
@@ -506,9 +506,9 @@ async fn read_tenant(inputs: &StepInputs<'_>, tenant: &str) -> Option<TenantWork
         .filter(|a| a.tenant_id.as_deref() == Some(tenant))
         .cloned()
         .map(|mut agent| {
-            // CLOACINA-T-1795: the owner of a reactor is not idle, also before
-            // its next heartbeat. Else a scale-down removes it.
-            if inputs.poll_floor.reactor_owners.contains(&agent.agent_id) {
+            // CLOACINA-T-1795, CLOACINA-T-1878: these agents are not idle, also
+            // when the last heartbeat says so. Else a scale-down removes them.
+            if inputs.poll_floor.busy_agents.contains(&agent.agent_id) {
                 agent.in_flight = agent.in_flight.max(1);
             }
             agent

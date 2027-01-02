@@ -60,7 +60,9 @@ use tracing::{debug, info, warn};
 
 use crate::autoscaler::limit::NO_ANSWER;
 
-use crate::agent_registry::{AgentRegistry, FleetLoad, TaskDemand, capable_of, select_fleet_agent};
+use crate::agent_registry::{
+    AgentRegistry, FleetLoad, TaskDemand, capable_of, is_in, job_wait_reason, select_fleet_agent,
+};
 use crate::fleet_coordinator::FleetCoordinator;
 use crate::package_needs::PackageNeeds;
 use crate::reactor_assigner::ReactorAssigner;
@@ -136,7 +138,7 @@ pub(crate) fn poll_capable(live: &[FleetAgent]) -> Vec<FleetAgent> {
 
 /// The reason of a poll trigger's poll that found no agent to take it.
 fn no_agent_reason(target: &PollRequest, live: &[FleetAgent], needs: &PackageNeeds) -> String {
-    let why = crate::agent_registry::job_wait_reason(
+    let why = job_wait_reason(
         "poll",
         POLL_JOB_CAPABILITY,
         live,
@@ -502,13 +504,15 @@ pub struct PollFloor {
     /// no task to ask for one. That code is a poll trigger (CLOACINA-T-1077),
     /// or a reactor that runs in the graph runner (CLOACINA-A-0024).
     pub polls: std::collections::HashSet<String>,
-    /// The tenants with a reactor that waits because no live agent runs on a
-    /// platform of its packages (CLOACINA-T-1795). Their live agents are not
-    /// enough, so the autoscaler keeps one agent more.
+    /// The tenants with a waiting reactor (CLOACINA-T-1795) or a poll trigger
+    /// (CLOACINA-T-1878) whose packages have no build for the platform of a live
+    /// agent. Their live agents are not enough, so the autoscaler keeps one agent
+    /// more.
     pub wrong_platform: std::collections::HashSet<String>,
-    /// The ids of the agents that own a reactor. They have work, also before
-    /// their first heartbeat says so.
-    pub reactor_owners: std::collections::HashSet<String>,
+    /// The ids of the agents that the autoscaler counts as busy. They are the
+    /// owners of the reactors, also before their first heartbeat says so. When
+    /// only some agents of a tenant can run its polls, one of these is in it too.
+    pub busy_agents: std::collections::HashSet<String>,
     /// The tenants whose schema the loop could not read (CLOACINA-T-1726). Such a
     /// tenant can have polls. Thus the tick changes no agent of it.
     pub unread: std::collections::HashSet<String>,
@@ -524,18 +528,18 @@ pub struct PollFloor {
 ///
 /// The read of one tenant can fail or get no answer. The tenant is then in
 /// [`PollFloor::unread`], and the read goes on. This is also so for the builds
-/// of a waiting reactor, which `reactors` reads. With no `reactors`, no tenant
-/// is in [`PollFloor::wrong_platform`]. When some tenants in a row get
+/// of a waiting reactor, which `reactors` reads. When some tenants in a row get
 /// no answer, the read ends, and the remaining tenants are in it too.
 ///
 /// # Errors
 ///
-/// Returns the text of the error when the read of the reactors, or of the list
-/// of the tenant schemas, fails. No answer in `limit` is an error too. The
+/// Returns the text of the error when the read of the reactors, of the live
+/// agents, or of the list of the tenant schemas, fails. No answer in `limit` is an error too. The
 /// caller then does not know which tenants have polls.
 pub async fn read_poll_floor(
     admin: &cloacina::database::Database,
     tenants: &crate::tenant_databases::TenantDatabaseCache,
+    agents: &AgentRegistry,
     reactors: Option<&ReactorAssigner>,
     limit: &crate::autoscaler::limit::StepLimit,
 ) -> Result<PollFloor, String> {
@@ -552,11 +556,16 @@ pub async fn read_poll_floor(
         .map_err(|e| e.to_string())?;
     floor.polls.extend(tenants_with_reactors(&rows));
     floor
-        .reactor_owners
+        .busy_agents
         .extend(rows.iter().filter_map(|row| row.agent_id.clone()));
     if let Some(reactors) = reactors {
         read_wrong_platforms(&mut floor, &rows, reactors, limit).await;
     }
+    let live = limit
+        .run("poll floor: read the agents", agents.live_agents())
+        .await
+        .ok_or_else(no_answer)?
+        .map_err(|e| e.to_string())?;
     let admin_api = cloacina::database::DatabaseAdmin::new(admin.clone());
     let mut schemas = limit
         .run(
@@ -570,20 +579,20 @@ pub async fn read_poll_floor(
     schemas.insert(0, "public".to_string());
     limit.start_pass(&mut schemas, |t| t);
     for tenant in schemas {
-        // A reactor is enough for the floor.
-        if floor.polls.contains(&tenant) {
-            continue;
-        }
         if limit.gave_up() {
             floor.unread.insert(tenant);
             continue;
         }
-        let polls = tenant_has_polls(admin, tenants, &tenant);
+        let polls = tenant_polls(admin, tenants, &tenant, &live);
         match limit.run_tenant("poll floor", &tenant, polls).await {
-            Some(Ok(true)) => {
+            Some(Ok(Some(polls))) => {
+                floor.busy_agents.extend(polls.busy_agents);
+                if polls.wrong_platform {
+                    floor.wrong_platform.insert(tenant.clone());
+                }
                 floor.polls.insert(tenant);
             }
-            Some(Ok(false)) => {}
+            Some(Ok(None)) => {}
             Some(Err(e)) => {
                 warn!(tenant = %tenant, error = %e, "poll floor: the tenant could not be read; its agents stay as they are");
                 floor.unread.insert(tenant);
@@ -596,8 +605,8 @@ pub async fn read_poll_floor(
     Ok(floor)
 }
 
-/// Finds the tenants of [`PollFloor::wrong_platform`]. The tenant of a failed
-/// read goes to [`PollFloor::unread`].
+/// Finds the tenants with a waiting reactor of [`PollFloor::wrong_platform`]. The
+/// tenant of a failed read goes to [`PollFloor::unread`].
 async fn read_wrong_platforms(
     floor: &mut PollFloor,
     rows: &[ReactorAssignment],
@@ -636,22 +645,103 @@ async fn read_wrong_platforms(
     }
 }
 
-/// True when the schema of `tenant` has polls.
+/// What the live agents of a tenant mean for its polls (CLOACINA-T-1878).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct TenantPolls {
+    /// A package has no build for the platform of a live agent.
+    wrong_platform: bool,
+    /// The agents that must stay, because other agents of the tenant cannot run
+    /// the polls.
+    busy_agents: Vec<String>,
+}
+
+/// The polls of `tenant`, with the live agents of the fleet. `None` when its
+/// schema has no poll trigger.
 ///
 /// # Errors
 ///
 /// Returns the text of the error when the function cannot read the database of
-/// the tenant or its schedules.
-async fn tenant_has_polls(
+/// the tenant, its schedules or its packages.
+async fn tenant_polls(
     admin: &cloacina::database::Database,
     tenants: &crate::tenant_databases::TenantDatabaseCache,
     tenant: &str,
-) -> Result<bool, String> {
+    live: &[FleetAgent],
+) -> Result<Option<TenantPolls>, String> {
     let db = tenants
         .resolve(tenant, admin)
         .await
         .map_err(|e| e.to_string())?;
-    schema_has_polls(&cloacina::dal::DAL::new(db)).await
+    let dal = cloacina::dal::DAL::new(db);
+    if !schema_has_polls(&dal).await? {
+        return Ok(None);
+    }
+    let tenant = Some(tenant.to_string());
+    let pool = cloacina_api_types::DEFAULT_AGENT_POOL;
+    let here: Vec<FleetAgent> = live
+        .iter()
+        .filter(|a| is_in(a, &tenant, pool))
+        .cloned()
+        .collect();
+    if here.is_empty() {
+        return Ok(Some(TenantPolls::default()));
+    }
+    let needs = poll_needs(&dal).await?;
+    Ok(Some(agents_for_polls(&tenant, &here, &needs)))
+}
+
+/// What an agent must have to run the polls of each package that has an active
+/// poll trigger.
+async fn poll_needs(dal: &cloacina::dal::DAL) -> Result<Vec<PackageNeeds>, String> {
+    let triggers = dal.schedule().get_enabled_triggers().await;
+    let active: std::collections::HashSet<String> = triggers
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter_map(|t| t.trigger_name)
+        .collect();
+    let packages = dal.workflow_packages();
+    let declared = packages.poll_triggers_by_package().await;
+    let mut needs = Vec::new();
+    for (package, triggers) in declared.map_err(|e| e.to_string())? {
+        if !triggers.iter().any(|t| active.contains(t)) {
+            continue;
+        }
+        let build = packages.get_active_dispatch(&package, None).await;
+        let Some(build) = build.map_err(|e| e.to_string())? else {
+            continue;
+        };
+        let read = PackageNeeds::read(dal, &package, &build).await;
+        needs.push(read.map_err(|e| e.to_string())?);
+    }
+    Ok(needs)
+}
+
+/// Whether the agents `here`, of the pool `default` of `tenant`, can run polls
+/// with these needs. Pure.
+///
+/// With agents that can run the polls of a package and agents that cannot, one
+/// that can must stay. It is the one that registered first.
+fn agents_for_polls(
+    tenant: &Option<String>,
+    here: &[FleetAgent],
+    needs: &[PackageNeeds],
+) -> TenantPolls {
+    let demand = TaskDemand::pool(cloacina_api_types::DEFAULT_AGENT_POOL);
+    let capable = capable_of(here, POLL_JOB_CAPABILITY);
+    let mut polls = TenantPolls::default();
+    for needs in needs {
+        let fitting = || capable.iter().filter(|a| needs.met_by(a));
+        let Some(first) = fitting().min_by_key(|a| (a.registered_at.0, &a.agent_id)) else {
+            let why = job_wait_reason("poll", POLL_JOB_CAPABILITY, here, tenant, needs, &demand);
+            polls.wrong_platform |= why.code == cloacina_api_types::TaskWaitReason::PLATFORM;
+            continue;
+        };
+        let stays = fitting().any(|a| polls.busy_agents.contains(&a.agent_id));
+        if fitting().count() < here.len() && !stays {
+            polls.busy_agents.push(first.agent_id.clone());
+        }
+    }
+    polls
 }
 
 /// The tenants with a reactor that can run: its spec has a package. A spec that
@@ -680,12 +770,12 @@ pub fn tenant_floor(configured_floor: u32, has_polls: bool) -> u32 {
 /// The min and the max of the pool `default` of a tenant. The floor holds also
 /// over a tenant limit below it.
 ///
-/// `wrong_platform`: a reactor of the tenant waits, because no live agent runs
-/// on a platform of its packages ([`PollFloor::wrong_platform`]). These agents
+/// `wrong_platform`: a reactor or a poll of the tenant waits, because no live
+/// agent runs on a platform of its packages ([`PollFloor::wrong_platform`]). These agents
 /// do not count as the floor, so the min is one more when the limit permits it.
 /// It is not more than that. The autoscaler cannot select the platform of an
-/// agent, and the next one can be of the wrong platform too. When an agent takes
-/// the reactor, the min goes back, and the idle agent goes.
+/// agent, and the next one can be of the wrong platform too. When an agent can
+/// run the work, the min goes back, and the idle agent goes.
 pub fn default_pool_bounds(floor: u32, limit: u32, wrong_platform: bool) -> (u32, u32) {
     let max = limit.max(floor);
     let min = if wrong_platform { floor + 1 } else { floor };
@@ -903,6 +993,41 @@ mod tests {
                 ("initech".to_string(), 1),
             ]
         );
+    }
+
+    /// CLOACINA-T-1878: with agents that can run the polls and agents that cannot,
+    /// one that can stays. An agent that runs no polls is not of the wrong
+    /// platform.
+    #[test]
+    fn the_polls_keep_one_agent_that_can_run_them() {
+        let tenant = Some("acme".to_string());
+        let on = |id: &str, platform: &str, polls: bool| {
+            let mut a = agent(id, "acme", polls);
+            a.target_triple = platform.to_string();
+            a
+        };
+        let arm = [PackageNeeds::built_for(&["arm"])];
+        let two = [
+            PackageNeeds::built_for(&["arm"]),
+            PackageNeeds::built_for(&["arm", "x86"]),
+        ];
+        let (x86, old) = (on("x86", "x86", true), on("old", "arm", false));
+        let (a, b) = (on("a", "arm", true), on("b", "arm", true));
+        let wrong = |wrong_platform: bool, busy: &[&str]| TenantPolls {
+            wrong_platform,
+            busy_agents: busy.iter().map(|id| id.to_string()).collect(),
+        };
+        for (here, needs, expected) in [
+            (vec![&x86], &arm[..], wrong(true, &[])),
+            (vec![&old], &arm[..], wrong(false, &[])),
+            (vec![&x86, &a], &arm[..], wrong(false, &["a"])),
+            (vec![&x86, &a], &two[..], wrong(false, &["a"])),
+            (vec![&a, &b], &two[..], wrong(false, &[])),
+            (vec![&x86], &[], wrong(false, &[])),
+        ] {
+            let here: Vec<FleetAgent> = here.into_iter().cloned().collect();
+            assert_eq!(agents_for_polls(&tenant, &here, needs), expected);
+        }
     }
 
     /// CLOACINA-A-0024: a tenant with a reactor that can run keeps one agent,

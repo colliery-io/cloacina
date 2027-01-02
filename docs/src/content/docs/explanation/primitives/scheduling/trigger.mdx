@@ -59,8 +59,8 @@ subscribe to its name. There are two kinds of firing rule:
   version before it. Use `cloacinactl package activate` to try it again.
 - **On a server** a poll trigger's code runs on an agent of the tenant, in a
   worker process with a memory limit and a kill at the poll time limit. A poll
-  trigger needs a running agent and costs one dispatch per poll; a tenant with
-  a poll trigger keeps one agent. A poll with no answer fires nothing and sets
+  trigger needs a running agent whose platform has a build of its package, and
+  costs one dispatch per poll; a tenant with a poll trigger keeps one agent. A poll with no answer fires nothing and sets
   `last_poll_error`. See
   [Poll triggers on agents](../../../service/execution-agent-fleet/#poll-triggers-on-agents).
 
