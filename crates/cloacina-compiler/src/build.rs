@@ -2022,6 +2022,7 @@ mod tests {
             describe_program: None,
             sccache_env: Vec::new(),
             fetched: None,
+            builder_key: None,
         }
     }
 

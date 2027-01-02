@@ -29,7 +29,9 @@
 //!    One transaction under the migration lock does all of them.
 //! 3. Set the initial desired agent count (CLOACINA-T-0812). Best effort: the
 //!    function logs a failure, and the tenant create still succeeds.
-//! 4. Start the tenant's runner (CLOACINA-T-1031). Best effort: the runner
+//! 4. Make the tenant's builder key (CLOACINA-T-1779), when the server has a
+//!    KEK. Best effort: a build makes it too.
+//! 5. Start the tenant's runner (CLOACINA-T-1031). Best effort: the runner
 //!    pass retries.
 //!
 //! The function writes no audit row. The route notes its row for the
@@ -137,6 +139,10 @@ pub async fn provision_tenant(
                 );
             }
         }
+    }
+
+    if let Some(kek) = crate::package_sources::server_kek() {
+        crate::builder_keys::make_for(&state.database, &credentials.schema_name, &kek).await;
     }
 
     // CLOACINA-T-1031: start the tenant's runner now, so its reconciler

@@ -15,7 +15,7 @@
 #     pool names. It patches each Deployment's replica count.
 #   - With fleet.compiler.enabled it also runs the tenant's builds
 #     (CLOACINA-T-1409): one Job per build, one Secret `cloacina-compiler-db`
-#     (the builds' database URL), one Secret `cloacina-package-sources` (the
+#     (the builds' database URL and builder key), one Secret `cloacina-package-sources` (the
 #     tenant's package sources, CLOACINA-T-1483) and one NetworkPolicy
 #     `cloacina-compiler`.
 #     The Jobs, their pods and the cache claim `cloacina-compiler-cache`

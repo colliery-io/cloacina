@@ -148,6 +148,7 @@ fn test_config(home: &Path) -> CompilerConfig {
         describe_program: Some(compiler_bin()),
         sccache_env: Vec::new(),
         fetched: None,
+        builder_key: None,
     }
 }
 

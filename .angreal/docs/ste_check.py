@@ -73,7 +73,8 @@ BANNED_TERMS = {
     r"worker nodes?": "agent",
     r"reactive": "reactor or computation graph",
     r"PATs?": "API key",
-    r"builders?": "compiler",
+    # A "builder key" is the key that signs the builds (CLOACINA-D-0029).
+    r"builders?(?! keys?\b)": "compiler",
 }
 BANNED_RE = [(re.compile(r"\b" + p + r"\b", re.IGNORECASE if p != r"PATs?" else 0), use)
              for p, use in BANNED_TERMS.items()]

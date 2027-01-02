@@ -52,6 +52,7 @@
 //! - `loopp`: the build loop, the stale-heartbeat sweeper, and the describe
 //!   and interface passes over packages that are already built.
 //! - `build`: unpack the source, build it, return the library.
+//! - `builder_key`: the key that signs the builds.
 //! - `describe`: the child process that reads the metadata of a built
 //!   package.
 //! - `doc_parse` and `param_parse`: read the task docs and the Python
@@ -65,6 +66,7 @@
 //!   listener and the settings.
 
 mod build;
+mod builder_key;
 mod config;
 mod describe;
 mod doc_parse;
@@ -81,6 +83,7 @@ mod test_script;
 mod toolchain;
 
 pub use build::{BuildOutcome, execute_build};
+pub use builder_key::builder_key_from_env;
 pub use cloacina_workflow_plugin::python_vendor::WheelSource;
 pub use config::{
     BuildRlimits, CompilerConfig, DEFAULT_BUILD_RLIMIT_MEM, DEFAULT_BUILD_RLIMIT_PROCS,
@@ -111,7 +114,7 @@ use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 // Cognitive complexity 29 (limit 25), 8 with no tracing macro calls. Clippy
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
-pub async fn run(config: CompilerConfig) -> Result<()> {
+pub async fn run(mut config: CompilerConfig) -> Result<()> {
     let log_guard = install_logging(&config)?;
 
     // Install the Prometheus recorder before any metric emit fires.
@@ -183,6 +186,7 @@ pub async fn run(config: CompilerConfig) -> Result<()> {
         })
         .await?;
     status.ready(Arc::clone(&registry));
+    config.builder_key = builder_key::own_builder_key(&config, &database).await;
 
     let signal_shutdown = shutdown.clone();
     tokio::spawn(async move {
