@@ -445,9 +445,7 @@ async fn check_interface(
     // the author.
     match registry.check_package_author(package.id).await {
         Ok(()) => {}
-        Err(
-            e @ (RegistryError::AuthorRefused { .. } | RegistryError::VersionBeforeCatalog { .. }),
-        ) => {
+        Err(e @ RegistryError::AuthorRefused { .. }) => {
             let old = package.plugin_interface_version;
             return mark(old, refused_rebuild_reason(old, &e.to_string())).await;
         }

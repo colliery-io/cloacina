@@ -603,6 +603,34 @@ mod refusals {
         .await
     }
 
+    /// Stores a catalog entry for `full_pkg` 1.0.0. A version with none does
+    /// not run (CLOACINA-T-1782).
+    async fn store_entry(dal: &DAL) {
+        use cloacina::database::schema::unified::{catalog_packages, catalog_versions};
+        use cloacina::database::universal_types::UniversalBool;
+        use diesel::prelude::*;
+        let stored: Result<usize, diesel::result::Error> =
+            cloacina::interact_on_backend!(dal, |conn| {
+                diesel::insert_into(catalog_packages::table)
+                    .values((
+                        catalog_packages::namespace.eq("cloacina"),
+                        catalog_packages::name.eq("full_pkg"),
+                        catalog_packages::scheme.eq("semver"),
+                        catalog_packages::strict.eq(UniversalBool(true)),
+                    ))
+                    .execute(conn)?;
+                diesel::insert_into(catalog_versions::table)
+                    .values((
+                        catalog_versions::namespace.eq("cloacina"),
+                        catalog_versions::name.eq("full_pkg"),
+                        catalog_versions::version.eq("1.0.0"),
+                        catalog_versions::entry.eq("{}"),
+                    ))
+                    .execute(conn)
+            });
+        assert_eq!(stored.unwrap(), 1);
+    }
+
     /// [`stack_with_fetch_wait`] with the server's fleet task time limits
     /// and the agent of `agent_triple`.
     async fn stack_with(
@@ -649,6 +677,7 @@ mod refusals {
                     .execute(conn)
             });
         assert_eq!(built.unwrap(), 1);
+        store_entry(&dal).await;
 
         let registry = Arc::new(AgentRegistry::new(db.clone(), Duration::from_secs(60)));
         registry
@@ -3557,6 +3586,41 @@ mod refusals {
             assert_eq!(after.status, "Failed", "no retry can help");
             let error = after.last_error.expect("the task has an error");
             assert!(error.contains("publish the package again"), "{error}");
+        }
+
+        /// CLOACINA-T-1782: a release before 0.16.0 stored the package, so it
+        /// has no catalog entry. Its build is for the old interface, and the
+        /// compiler has not checked it. The task does not wait for a build: it
+        /// fails at once and gets no retry.
+        #[tokio::test]
+        async fn a_task_of_a_version_from_before_the_catalog_fails_at_once() {
+            use cloacina::database::schema::unified::catalog_versions;
+            use diesel::prelude::*;
+            let server = cloacina::fleet::PLUGIN_INTERFACE_VERSION;
+            let stack = stack(RetryPolicy::builder().max_attempts(3).build()).await;
+            let event = waiting_task(&stack.dal).await;
+            set_interface(&stack.dal, server - 1, None).await;
+            let dal = &stack.dal;
+            let deleted: Result<usize, diesel::result::Error> =
+                cloacina::interact_on_backend!(dal, |conn| {
+                    diesel::delete(catalog_versions::table).execute(conn)
+                });
+            assert_eq!(deleted.unwrap(), 1);
+
+            stack
+                .executor
+                .execute(event.clone())
+                .await
+                .expect("the dispatch returns");
+            let after = row(&stack.dal, &event).await;
+            assert_eq!(after.status, "Failed", "no retry can help");
+            let error = after.last_error.expect("the task has an error");
+            assert!(
+                error.contains("full_pkg v1.0.0 is from a release before 0.16.0"),
+                "{error}"
+            );
+            assert!(error.contains("Set a new version number"), "{error}");
+            assert_eq!(packets_sent(&stack).await, 0);
         }
 
         /// A run that binds a secret that the package does not declare

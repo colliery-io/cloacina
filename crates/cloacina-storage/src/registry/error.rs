@@ -42,12 +42,13 @@ pub enum RegistryError {
     },
 
     /// A release before 0.16.0 stored the version. The registry keeps no
-    /// catalog entry for it, and nobody can use its number again, also not for
-    /// the same files (CLOACINA-T-1780).
+    /// catalog entry for it, so the version does not run (CLOACINA-T-1782).
+    /// Nobody can use its number again, also not for the same files
+    /// (CLOACINA-T-1780).
     #[error(
-        "{package_name} v{version} was stored by a release before 0.16.0, and that version \
-         number cannot be used again. Set a new version number in package.toml and pack the \
-         package again."
+        "{package_name} v{version} is from a release before 0.16.0. Cloacina does not run it, \
+         and does not take this version number again. Set a new version number in package.toml, \
+         pack the package again and publish it."
     )]
     VersionBeforeCatalog {
         /// The name of the package

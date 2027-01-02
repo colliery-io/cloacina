@@ -2201,6 +2201,74 @@ async fn maintenance_build_limits_lists_the_packages_due_for_a_check() {
     );
 }
 
+/// CLOACINA-T-1782: a version with no catalog entry, as 0.15.0 stored it. No
+/// list of the compiler has it, and nobody can activate it. The list of the
+/// packages that need a new publish has it, with the cause.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_version_from_before_the_catalog_gets_no_build_and_no_activation() {
+    let registry = create_test_registry().await;
+    let limits = r#"{"memory_limit":"12Gi"}"#;
+    let insert = async |version: &str, hash: &str| {
+        let id = registry
+            .insert_candidate(
+                &Uuid::new_v4().to_string(),
+                &sample_metadata("old", version),
+                hash,
+                Some(limits.to_string()),
+            )
+            .await
+            .unwrap();
+        registry.claim_next_build().await.unwrap().expect("claim");
+        registry.mark_build_success(id, Vec::new()).await.unwrap();
+        id
+    };
+    let replaced = insert("1.0.0", "h-1").await;
+    let active = insert("2.0.0", "h-2").await;
+    sqlite_batch(
+        &registry,
+        "DELETE FROM catalog_versions; DELETE FROM catalog_packages;",
+    )
+    .await;
+    let next = upload_and_build(&registry, "next", "1.0.0", "h-3").await;
+
+    let due = registry.list_packages_to_check_interface(10).await.unwrap();
+    assert_eq!(due.iter().map(|p| p.id).collect::<Vec<_>>(), [next]);
+    let undescribed = registry.list_undescribed_packages(10).await.unwrap();
+    assert_eq!(undescribed.iter().map(|p| p.id).collect::<Vec<_>>(), [next]);
+    assert_eq!(
+        maintenance_build_limits(&registry.database).await.unwrap(),
+        Vec::<String>::new()
+    );
+    let stats = registry.build_queue_stats().await.unwrap();
+    assert_eq!((stats.interface_due, stats.undescribed), (1, 1));
+    assert!(!registry.request_recompile(active).await.unwrap());
+
+    for version in ["1.0.0", "2.0.0"] {
+        let error = registry.activate_package_version("old", version).await;
+        assert!(
+            matches!(error, Err(RegistryError::VersionBeforeCatalog { .. })),
+            "{error:?}"
+        );
+    }
+    assert_eq!(
+        row_state(&registry, "old", replaced).await,
+        (true, "success".to_string())
+    );
+
+    let cause = "old v2.0.0 is from a release before 0.16.0. Cloacina does not run it, and \
+                 does not take this version number again. Set a new version number in \
+                 package.toml, pack the package again and publish it.";
+    let listed = registry.list_packages_needing_new_build().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!((listed[0].id, listed[0].reason.as_str()), (active, cause));
+    let status = registry.interface_status(active).await.unwrap().unwrap();
+    assert_eq!(status.needs_new_build.as_deref(), Some(cause));
+    let statuses = registry.interface_statuses().await.unwrap();
+    assert_eq!(statuses[&active], status);
+    assert_eq!(statuses[&next].needs_new_build, None);
+}
+
 /// Test helper: `(fetch_failures, fetch_retry_at is set)` of a row.
 #[cfg(feature = "sqlite")]
 async fn fetch_state(registry: &WorkflowRegistryImpl<PackageBlobStore>, id: Uuid) -> (i32, bool) {

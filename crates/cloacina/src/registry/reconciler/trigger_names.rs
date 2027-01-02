@@ -282,7 +282,7 @@ impl RegistryReconciler {
         self.replace_version(id, &HashSet::from([metadata.package_name.as_str()]))
             .await;
         self.unload_package(id).await?;
-        self.record_failed_load(&metadata, &reason).await;
+        self.record_failed_load(&metadata, &reason, pass).await;
         pass.loaded.retain(|loaded| *loaded != id);
         pass.unloaded.push(id);
         pass.failed.push((id, reason));

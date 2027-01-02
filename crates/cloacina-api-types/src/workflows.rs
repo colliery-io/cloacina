@@ -89,8 +89,9 @@ pub struct WorkflowSummary {
     /// interface yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_interface_version: Option<u32>,
-    /// Present when the package needs a new publish. Its build has another
-    /// plugin interface than the one this release loads. The rebuild from
+    /// Present when the package needs a new publish. A release before 0.16.0
+    /// stored the version, and it does not run. Or its build has another
+    /// plugin interface than the one this release loads, and the rebuild from
     /// kept source did not change that. Absent when it needs nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_new_build: Option<NeedsNewBuild>,

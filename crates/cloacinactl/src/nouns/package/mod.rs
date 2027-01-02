@@ -164,9 +164,9 @@ enum PackageVerb {
     List {
         #[arg(long)]
         filter: Option<String>,
-        /// Only the packages that need a new publish: built for another
-        /// plugin interface than the server's release, and not carried over
-        /// by a rebuild from their kept source.
+        /// Only the packages that need a new publish. A release before 0.16.0
+        /// stored the version, or its build has a plugin interface that the
+        /// server does not load.
         #[arg(long)]
         needs_new_build: bool,
         /// With `--needs-new-build`: the packages of every tenant (platform

@@ -20,7 +20,7 @@
 //! scheduler. These tests need Postgres, like the other router tests of this
 //! crate.
 
-use super::support::tenant_database;
+use super::support::{sql, tenant_database};
 use super::*;
 use cloacina::registry::RegistryDal;
 
@@ -319,6 +319,54 @@ async fn a_run_of_a_version_in_service_that_cannot_load_is_workflow_not_loaded()
 
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(body["code"], "workflow_not_loaded", "{body}");
+}
+
+/// CLOACINA-T-1782: 0.15.0 stored the version in service, so it has no catalog
+/// entry. A run request answers 404 `workflow_not_loaded` with the package, the
+/// version and the step. Nobody can make the version active, and the lists of
+/// the packages that need a new publish have it.
+#[tokio::test]
+#[serial]
+async fn a_run_of_a_version_of_an_earlier_release_says_what_to_do() {
+    let cleanup = Cleanup::new();
+    let published = Published::new(&cleanup, Some(workflow_document())).await;
+    let tenant = &published.tenant;
+    sql(
+        &published.replica_b,
+        format!("DELETE FROM \"{tenant}\".catalog_versions"),
+    )
+    .await;
+    let run = published.execute(&published.replica_b).await;
+    let activate = published
+        .post_to_b(&format!("workflows/{PACKAGE}/versions/1.0.0/activate"))
+        .await;
+    let get = async |path: String| {
+        let request = request("GET", path, &published.token, None);
+        send_request(build_router(published.replica_b.clone()), request).await
+    };
+    let list = get(format!("/v1/tenants/{tenant}/workflows")).await;
+    let all = get("/v1/packages/needs-new-build".to_string()).await;
+    published.stop().await;
+
+    let cause = format!(
+        "{PACKAGE} v1.0.0 is from a release before 0.16.0. Cloacina does not run it, and does \
+         not take this version number again. Set a new version number in package.toml, pack the \
+         package again and publish it."
+    );
+    assert_eq!(run.0, StatusCode::NOT_FOUND, "{}", run.1);
+    assert_eq!(run.1["code"], "workflow_not_loaded", "{}", run.1);
+    let text = run.1["error"].as_str().unwrap();
+    assert!(text.contains(&cause), "{text}");
+    assert_eq!(activate.0, StatusCode::CONFLICT, "{}", activate.1);
+    assert_eq!(activate.1["code"], "version_from_old_release");
+    assert_eq!(activate.1["error"], cause.as_str());
+
+    let row = &list.1["items"][0];
+    assert_eq!(row["needs_new_build"]["reason"], cause.as_str(), "{row}");
+    assert_eq!(row["load_status"], "failed", "{row}");
+    let rows = all.1["items"].as_array().unwrap();
+    let row = rows.iter().find(|row| row["tenant_id"] == tenant.as_str());
+    assert_eq!(row.unwrap()["reason"], cause.as_str(), "{}", all.1);
 }
 
 /// A person fires a trigger by hand on replica B, and replica B did not load

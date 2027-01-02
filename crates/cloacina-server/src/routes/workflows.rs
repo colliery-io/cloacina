@@ -430,6 +430,9 @@ pub async fn list_workflows(
 /// GET /packages/needs-new-build: the packages of all tenants that need a new
 /// publish (CLOACINA-T-1085).
 ///
+/// A version that a release before 0.16.0 stored is on the list, for Rust and
+/// for Python (CLOACINA-T-1782). It does not run.
+///
 /// After a minor release that changes the plugin interface, each Rust package
 /// built for the old interface gets one rebuild from its kept source. A
 /// package that pins the old minor builds with the old interface again. This
@@ -439,7 +442,7 @@ pub async fn list_workflows(
     get,
     path = "/v1/packages/needs-new-build",
     summary = "List packages that need a new publish",
-    description = "The Rust packages of every tenant that were built for an older plugin interface and that a rebuild cannot move, because they pin the old minor release. The team changes the pin and publishes again.",
+    description = "The packages of each tenant that need a new publish. A version that a release before 0.16.0 stored does not run. A Rust package can also have a build for an older plugin interface that a rebuild does not change, because the package pins the old minor release. `reason` gives the cause and the step.",
     tag = "workflows",
     responses(
         (status = 200, description = "Packages in service that need a new publish, across tenants", body = ListResponse<PackageNeedingNewBuild>),
@@ -1360,7 +1363,7 @@ fn versions_not_found_message(name: &str, holders: &[String]) -> String {
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
         (status = 404, description = "No such version of the package. Codes: `workflow_version_not_found`.", body = cloacina_api_types::ErrorBody),
-        (status = 409, description = "The version has no successful build. Codes: `workflow_version_not_built`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The version has no successful build, or a release before 0.16.0 stored it. Codes: `workflow_version_not_built`, `version_from_old_release`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
@@ -1413,6 +1416,9 @@ pub async fn activate_workflow_version(
         }
         Err(RegistryError::ValidationError { reason }) => {
             ApiError::conflict("workflow_version_not_built", reason).into_response()
+        }
+        Err(e @ RegistryError::VersionBeforeCatalog { .. }) => {
+            ApiError::conflict("version_from_old_release", e.to_string()).into_response()
         }
         Err(e) => {
             warn!(

@@ -304,7 +304,7 @@ List installed packages.
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|
 | <a id="cloacinactl-package-list--filter"></a>`--filter <FILTER>` | — | — | — |
-| <a id="cloacinactl-package-list--needs-new-build"></a>`--needs-new-build` | — | — | Only the packages that need a new publish: built for another plugin interface than the server's release, and not carried over by a rebuild from their kept source. |
+| <a id="cloacinactl-package-list--needs-new-build"></a>`--needs-new-build` | — | — | Only the packages that need a new publish. A release before 0.16.0 stored the version, or its build has a plugin interface that the server does not load. |
 | <a id="cloacinactl-package-list--all-tenants"></a>`--all-tenants` | — | — | With `--needs-new-build`: the packages of every tenant (platform admin key). |
 
 ## cloacinactl package inspect

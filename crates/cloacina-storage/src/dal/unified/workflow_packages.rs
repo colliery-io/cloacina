@@ -22,7 +22,7 @@
 
 use super::DAL;
 use super::models::{NewUnifiedWorkflowPackage, UnifiedWorkflowPackage};
-use super::package_catalog::CatalogRows;
+use super::package_catalog::{CatalogRows, in_catalog};
 use crate::database::WriteTransaction;
 use crate::database::schema::unified::{workflow_packages, workflow_registry};
 use crate::database::universal_types::{UniversalBool, UniversalTimestamp, UniversalUuid};
@@ -1174,6 +1174,28 @@ impl<'a> WorkflowPackagesDAL<'a> {
         })
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
         Ok(open.into_iter().map(|id| id.0).collect())
+    }
+
+    /// Tells if the package row has an entry in the package catalog. A version
+    /// that a release before 0.16.0 stored has none, and does not run
+    /// (CLOACINA-T-1782).
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
+    pub async fn has_catalog_entry(
+        &self,
+        package_id: UniversalUuid,
+    ) -> Result<bool, RegistryError> {
+        crate::interact_on_backend!(self.dal, |conn| {
+            diesel::select(diesel::dsl::exists(
+                workflow_packages::table
+                    .filter(workflow_packages::id.eq(package_id))
+                    .filter(in_catalog()),
+            ))
+            .get_result::<bool>(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
     /// The version pin of an execution for a package. When there is no pin,

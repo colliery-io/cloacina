@@ -13,7 +13,7 @@
   "crates/cloacinactl/src/nouns/execution/mod.rs": 3,
   "crates/cloacinactl/src/nouns/instance/mod.rs": 3,
   "crates/cloacinactl/src/nouns/key/mod.rs": 1,
-  "crates/cloacinactl/src/nouns/package/mod.rs": 7,
+  "crates/cloacinactl/src/nouns/package/mod.rs": 6,
   "crates/cloacinactl/src/nouns/package/vendor.rs": 3,
   "crates/cloacinactl/src/nouns/reactor/mod.rs": 1,
   "crates/cloacinactl/src/nouns/secret/mod.rs": 1,

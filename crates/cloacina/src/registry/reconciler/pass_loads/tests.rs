@@ -80,7 +80,12 @@ impl Server {
     /// Stores a version as built. Its package and its workflow are `name`. It
     /// has the trigger `<name>_trigger`, and its workflow subscribes to
     /// `subscribes`.
-    async fn publish(&self, name: &str, version: &str, subscribes: &[&str]) {
+    pub(in crate::registry::reconciler) async fn publish(
+        &self,
+        name: &str,
+        version: &str,
+        subscribes: &[&str],
+    ) {
         let trigger = serde_json::json!({
             "name": format!("{name}_trigger"),
             "workflow_name": name,
