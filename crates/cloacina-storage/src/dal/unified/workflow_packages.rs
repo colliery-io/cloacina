@@ -144,6 +144,55 @@ impl<'a> WorkflowPackagesDAL<'a> {
             .collect()
     }
 
+    /// The names of the poll triggers of each active package version, from its
+    /// metadata document (CLOACINA-T-1878). A package with no poll trigger, with
+    /// no document, or with a document that does not parse, is not in the list.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
+    #[cfg_attr(not(feature = "test-support"), doc(hidden))] // Not API: the server uses it.
+    pub async fn poll_triggers_by_package(
+        &self,
+    ) -> Result<Vec<(String, Vec<String>)>, RegistryError> {
+        #[derive(serde::Deserialize)]
+        struct Document {
+            #[serde(default)]
+            triggers: Vec<Trigger>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Trigger {
+            name: String,
+            #[serde(default)]
+            cron_expression: Option<String>,
+        }
+        let rows: Vec<(String, Option<String>)> = crate::interact_on_backend!(self.dal, |conn| {
+            workflow_packages::table
+                .filter(workflow_packages::tenant_id.is_null())
+                .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                .filter(workflow_packages::build_status.eq("success"))
+                .select((
+                    workflow_packages::package_name,
+                    workflow_packages::metadata_document,
+                ))
+                .load(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(package, document)| {
+                let document: Document = serde_json::from_str(&document?).ok()?;
+                let polls: Vec<String> = document
+                    .triggers
+                    .into_iter()
+                    .filter(|t| t.cron_expression.is_none())
+                    .map(|t| t.name)
+                    .collect();
+                (!polls.is_empty()).then_some((package, polls))
+            })
+            .collect())
+    }
+
     /// Retrieve package metadata by UUID from the database.
     ///
     /// # Errors

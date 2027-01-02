@@ -626,10 +626,13 @@ answer. Such a poll fires nothing. The reasons:
   is the `poll_timeout` of the trigger, or `--fleet-poll-timeout-s`.
 - The agent refused the poll, or the trigger returned an error.
 
-**Fix:** run an agent of the tenant, of this release. With an actuator, the
-fleet loop keeps one agent for a tenant with a poll trigger; with agents that
-register themselves, keep one running. If a poll runs past its limit, make it
-faster or set `poll_timeout` on the trigger. To change the limit of all
+**Fix:** run an agent of the tenant, of this release, on a platform that has a
+build of the package. With an actuator, the fleet loop keeps one agent for a
+tenant with a poll trigger, and one more while the platform is wrong. The agent
+limit of the tenant must permit that agent. With agents that register
+themselves, keep one running.
+
+If a poll runs past its limit, make it faster or set `poll_timeout` on the trigger. To change the limit of all
 triggers, increase `--fleet-poll-timeout-s`.
 `cloacina_fleet_polls_missed_total{reason}` counts the missed polls.
 

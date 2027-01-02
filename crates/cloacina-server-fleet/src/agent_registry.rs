@@ -488,7 +488,7 @@ pub(crate) fn over_committed(agent: &FleetAgent, load: &AgentLoad) -> bool {
 }
 
 /// Whether the agent is in `pool` of `tenant`.
-fn is_in(agent: &FleetAgent, tenant: &Option<String>, pool: &str) -> bool {
+pub(crate) fn is_in(agent: &FleetAgent, tenant: &Option<String>, pool: &str) -> bool {
     &agent.tenant_id == tenant && cloacina_api_types::agent_pool_of(&agent.capabilities) == pool
 }
 

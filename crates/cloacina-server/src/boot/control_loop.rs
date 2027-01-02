@@ -228,6 +228,7 @@ async fn poll_floor(ctx: &ControlLoop) -> Option<PollFloor> {
     let floor = crate::fleet_poll_dispatcher::read_poll_floor(
         &ctx.db,
         &ctx.tenant_databases,
+        &ctx.registry,
         reactors.as_deref(),
         &ctx.limits.poll_floor,
     );

@@ -891,6 +891,11 @@ ignores the cursor; the server then keeps the stored value. See
 with an actuator; with agents you start yourself, keep one running. Each
 poll is one dispatch: a 10-second interval sends 360 packets an hour.
 
+An agent of the wrong platform runs no polls. While no agent in `default` is
+of a platform with a build of the package, the autoscaler keeps one agent more,
+when the agent limit of the tenant permits it. When an agent that can run the
+polls registers, that agent stays and the idle agent goes.
+
 With `--single-trust` the server polls in its own process.
 
 ## Reactors on agents
