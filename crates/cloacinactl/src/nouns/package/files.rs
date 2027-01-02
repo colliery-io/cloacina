@@ -170,6 +170,39 @@ impl PackageFiles {
         Ok(())
     }
 
+    /// SPIKE CLOACINA-T-1831: the candidate hash: SHA-256 over each packed file
+    /// (path, length, bytes) in path order, 12 hex. `package.toml` counts as
+    /// its resolved values with no `[metadata] source` and with the plain
+    /// version, so a new commit of the same files keeps the hash.
+    pub(crate) fn candidate_hash(
+        &self,
+        stage: &Path,
+        manifest: &toml::Value,
+    ) -> Result<String, CliError> {
+        use sha2::{Digest, Sha256};
+        let mut doc = manifest.clone();
+        if let Some(meta) = doc.get_mut("metadata").and_then(|m| m.as_table_mut()) {
+            meta.remove("source");
+        }
+        let text = toml::to_string(&doc)
+            .map_err(|e| CliError::UserError(format!("serialize manifest: {e}")))?;
+        let mut hash = Sha256::new();
+        let mut add = |path: &str, bytes: &[u8]| {
+            hash.update((path.len() as u64).to_le_bytes());
+            hash.update(path.as_bytes());
+            hash.update((bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        };
+        add("package.toml", text.as_bytes());
+        for file in &self.files {
+            let path = file.path.to_string_lossy().replace('\\', "/");
+            if path != "package.toml" {
+                add(&path, &std::fs::read(stage.join(&file.path)).map_err(CliError::Io)?);
+            }
+        }
+        Ok(hash.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect())
+    }
+
     /// Copy the files from the package folder `dir` into `dst`.
     pub(crate) fn copy(&self, dir: &Path, dst: &Path) -> Result<(), CliError> {
         for file in &self.files {

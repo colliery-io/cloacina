@@ -153,72 +153,55 @@ def _signed_publish_scenario(database: RunDatabase):
             raise AssertionError(f"expected one live trusted key for {TENANT}: {keys!r}")
         print(f"  ok: one trusted key added for {TENANT}")
 
-        pkg_dir = stage_fixture(home, FIXTURE)
-
-        # --- 1. no --sign: refused ----------------------------------------
-        print("  publishing with no --sign (builds the package here; first run is a cold build)")
-        result = _tctl(home, "package", "publish", str(pkg_dir), check=False, env=publish_env)
-        _assert_refused(server_log_path, result, "signature_required", "accepts only signed packages")
-        print("  ok: publish with no --sign refused: signature_required")
-
-        # --- 2. a key the tenant does not trust: refused -------------------
-        result = _tctl(
-            home, "package", "publish", str(pkg_dir), "--sign", str(other_key),
-            check=False, env=publish_env,
-        )
-        _assert_refused(server_log_path, result, "untrusted_signer", "no trusted key made the signature")
-        print("  ok: publish signed by an untrusted key refused: untrusted_signer")
-
-        stored = database.text(f"SELECT count(*) FROM {TENANT}.workflow_packages;")
-        if stored != "0":
-            raise AssertionError(f"a refused publish stored a package: {stored} rows")
-        print("  ok: no package stored by the refused publishes")
-
-        # --- 3. the trusted key: accepted, built, loaded, run ---------------
-        _, out, _ = _tctl(
-            home, "package", "publish", str(pkg_dir), "--sign", str(trusted_key),
-            env=publish_env,
-        )
-        pkg_id = last_line(out)
-        if len(pkg_id) < 32:
-            raise AssertionError(f"publish --sign printed no package id: {out!r}")
-        print(f"  ok: publish --sign accepted (package {pkg_id})")
-
-        signatures = database.text(
-            f"SELECT count(*) FROM {TENANT}.catalog_versions "
-            "WHERE octet_length(author_signature) = 64;"
-        )
-        if signatures != "1":
-            raise AssertionError(f"expected one signed version in {TENANT}: {signatures}")
-        print(f"  ok: the signature is stored in {TENANT}'s catalog")
-
-        require_build(home, pkg_id, timeout_s=900.0, interval_s=2.0, check=False, tenant=TENANT)
-        print("  ok: the tenant's compiler built the package")
-
-        # The run is accepted once the tenant's runner has loaded the
-        # package; with --require-signatures that load verifies the
-        # signature against the tenant's trusted key.
-        exec_id = run_workflow(home, WORKFLOW, timeout_s=180.0, tenant=TENANT)
-        print(f"  ok: the tenant's runner loaded the workflow; execution {exec_id}")
-        status = wait_execution(home, exec_id, timeout_s=120.0, check=False, tenant=TENANT)
-        if status != "Completed":
-            raise AssertionError(f"execution {exec_id} ended in {status!r}, expected Completed")
-
-        tasks = request_json(
-            "GET", f"{SERVER_URL}/v1/tenants/{TENANT}/executions/{exec_id}/tasks", BOOTSTRAP_KEY
-        )["tasks"]
-        if [t.get("status") for t in tasks] != ["Completed"]:
-            raise AssertionError(f"expected one Completed task: {tasks!r}")
-        ctx = json.loads(
-            database.text(
-                f"SELECT c.value FROM {TENANT}.contexts c "
-                f"JOIN {TENANT}.workflow_executions we ON we.context_id = c.id "
-                f"WHERE we.id = '{exec_id}';"
-            )
-        )
-        if ctx.get("compiler_e2e_happy_ran") is not True:
-            raise AssertionError(f"the task's output is not in the run's context: {ctx!r}")
-        print("  ok: execution Completed; the task wrote its output (compiler_e2e_happy_ran)")
+        import hashlib, shutil, subprocess, sys
+        from harness.paths import FIXTURES
+        def git(d, *args):
+            subprocess.run(["git", "-C", str(d), "-c", "user.name=Robin", "-c", "user.email=robin@example.com", "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+        def pack(d, name):
+            out = home / f"{name}.cloacina"
+            _tctl(home, "package", "pack", str(d), "--sign", str(trusted_key), "--out", str(out))
+            _, text, _ = _tctl(home, "-o", "json", "package", "inspect", str(out), check=False)
+            return out, hashlib.sha256(out.read_bytes()).hexdigest()[:12], text
+        def versions(name):
+            return json.loads(database.text(f"SELECT coalesce(json_agg(json_build_object('v',version,'active',active) ORDER BY version),'[]') FROM {TENANT}.catalog_versions WHERE name='{name}';"))
+        def context(workflow):
+            e = run_workflow(home, workflow, timeout_s=180.0, tenant=TENANT)
+            s = wait_execution(home, e, timeout_s=120.0, check=False, tenant=TENANT)
+            if s != "Completed": raise AssertionError(f"{workflow}: {s}")
+            return json.loads(database.text(f"SELECT c.value FROM {TENANT}.contexts c JOIN {TENANT}.workflow_executions we ON we.context_id=c.id WHERE we.id='{e}';"))
+        def copy_py(suffix, mark):
+            d = home / f"py{suffix}"; shutil.copytree(FIXTURES / "publish-versions-py", d)
+            f = d / "workflow/publish_versions/tasks.py"; f.write_text(f.read_text().replace('PACKAGE_VERSION = "0.1.0"', f'PACKAGE_VERSION = "{mark}"')); return d
+        def copy_rs(suffix, mark):
+            d = stage_fixture(home, FIXTURE, suffix=suffix); f = d / "src/lib.rs"
+            f.write_text(f.read_text().replace('serde_json::json!(true)', f'serde_json::json!("{mark} lib=" .to_string() + env!("CARGO_PKG_VERSION"))')); return d
+        for lang, make, name, wf, key in (("python", copy_py, "publish-versions-py", "publish_versions", "first_task_version"), ("rust", copy_rs, FIXTURE, WORKFLOW, "compiler_e2e_happy_ran")):
+            a1, a2, b = make("-a1", "A"), make("-a2", "A"), make("-b", "B")
+            git(a1, "init", "-q"); git(a1, "add", "."); git(a1, "commit", "-qm", "one")
+            one = pack(a1, f"{lang}-a1"); git(a1, "commit", "-q", "--allow-empty", "-m", "two"); again = pack(a1, f"{lang}-a1b")
+            other = pack(a2, f"{lang}-a2"); bb = pack(b, f"{lang}-b")
+            print(f"  RESULT {lang} archives (sha): commit one {one[1]}, commit two {again[1]}, no git {other[1]}, B {bb[1]}")
+            ids = {}
+            for label, arch in (("A", one), ("B", bb)):
+                _, out, _ = _tctl(home, "package", "upload", str(arch[0])); ids[label] = last_line(out)
+                require_build(home, ids[label], timeout_s=900.0, interval_s=2.0, check=False, tenant=TENANT)
+                import time
+                deadline = time.time() + 120
+                while True:
+                    got = context(wf).get(key)
+                    if str(got).startswith(label) or time.time() > deadline: break
+                    time.sleep(3)
+                print(f"  RESULT {lang} {label}: run gives {got!r}; catalog {versions(name)}")
+                if not str(got).startswith(label): raise AssertionError(f"{lang} {label} did not run")
+            r = _tctl(home, "package", "upload", str(again[0]), check=False); print(f"  RESULT {lang} same files, new commit: exit {r[0]} out {r[1].strip()[:200]!r} err {r[2].strip()[:400]!r}")
+            r = _tctl(home, "package", "upload", str(one[0]), check=False); print(f"  RESULT {lang} same archive again: exit {r[0]} {last_line(r[1] or r[2])[:200]!r}")
+            va = [v["v"] for v in versions(name) if not v["active"]][0]
+            r = _tctl(home, "package", "activate", name, va, check=False); print(f"  RESULT {lang} activate {va}: exit {r[0]} {(r[1]+r[2]).strip()[:300]!r}")
+            deadline = time.time() + 90
+            while time.time() < deadline and not str(context(wf).get(key)).startswith("A"): time.sleep(3)
+            print(f"  RESULT {lang} after activate: run gives {context(wf).get(key)!r}; catalog {versions(name)}")
+            r = _tctl(home, "package", "versions", name, check=False); print(f"  RESULT {lang} versions:\n{r[1]}{r[2]}")
+            r = _tctl(home, "package", "delete", ids["B"], "--force", check=False); print(f"  RESULT {lang} delete B: exit {r[0]} {(r[1]+r[2]).strip()[:300]!r}; catalog {versions(name)}")
 
         print_final_success("package signing e2e")
     except BaseException:

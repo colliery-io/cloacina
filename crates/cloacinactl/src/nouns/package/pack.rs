@@ -103,6 +103,16 @@ pub(crate) async fn pack_to(
     let stage =
         tempfile::tempdir().map_err(|e| CliError::UserError(format!("staging dir: {e}")))?;
     files.copy(dir, stage.path())?;
+    // SPIKE CLOACINA-T-1831: the version of the archive is `<number>+<hash>`.
+    let hash = files.candidate_hash(stage.path(), &resolved)?;
+    if let Some(version) = resolved
+        .get_mut("package")
+        .and_then(|p| p.as_table_mut())
+        .and_then(|p| p.get_mut("version"))
+        && let Some(number) = version.as_str().filter(|v| !v.contains('+'))
+    {
+        *version = toml::Value::String(format!("{number}+{hash}"));
+    }
     // A manifest that is resolved already keeps its text.
     if toml::from_str::<toml::Value>(&raw).ok().as_ref() != Some(&resolved) {
         std::fs::write(
