@@ -296,7 +296,8 @@ With a state store, a restarted reactor restores its cache and works at once; it
 not wait for the accumulators, which load their own checkpoints and freshen the
 cache as boundaries arrive. The firing is the unit of recovery, not the node: a
 crash during a firing can mean that the restarted reactor fires again from the saved
-cache, so a node that writes to an outside system must be idempotent.
+cache, so a node that writes to an outside system must be idempotent. A firing that
+ended with an error is over: a restart does not fire it again.
 
 ## See also
 

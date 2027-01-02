@@ -1366,9 +1366,10 @@ fn socket_event_consumed(ctx: &AccumulatorContext) {
     }
 }
 
-/// Tells the store of the accumulator that the first `taken` events of its
-/// stream source are safe, or, in a graph runner, taken all the way (CLOACINA-T-1323). With no store,
-/// nothing keeps the count, so the function tells the source at once.
+/// Tells the store of the accumulator about the first `taken` events of its
+/// stream source (CLOACINA-T-1323). They are safe, or, in a graph runner, taken
+/// all the way. With no store, nothing keeps the count, so the function tells
+/// the source at once.
 fn source_event_consumed(ctx: &AccumulatorContext, taken: u64, ack: &Arc<dyn SourceAck>) {
     match ctx.checkpoint {
         Some(ref handle) => handle.store().source_event_consumed(
@@ -1458,7 +1459,7 @@ async fn send_boundary<T: Serialize>(ctx: &AccumulatorContext, boundary: &T) -> 
 }
 
 /// Sends a boundary as [`send_boundary`] does. Gives the waiter of
-/// [`BoundarySender::send_with_barrier`] when `with_answer` is set.
+/// [`BoundarySender::send_with_barrier`] when `with_answer` is true.
 async fn send_for_answer<T: Serialize>(
     ctx: &AccumulatorContext,
     boundary: &T,
