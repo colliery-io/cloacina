@@ -23,7 +23,7 @@ use uuid::Uuid;
 use fidius_catalog::PLATFORM;
 
 use super::WorkflowRegistryImpl;
-use super::build::{BuiltRow, StoreBuild};
+use super::builds::{BuiltRow, StoreBuild};
 use crate::dal::unified::package_catalog::CatalogRows;
 use crate::database::universal_types::UniversalBinary;
 use crate::registry::error::RegistryError;

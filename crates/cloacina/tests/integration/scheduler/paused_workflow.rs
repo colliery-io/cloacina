@@ -22,7 +22,6 @@ use std::time::Duration;
 
 use cloacina::dal::{DAL, PackageBlobStore};
 use cloacina::executor::WorkflowExecutor;
-use cloacina::registry::traits::WorkflowRegistry;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
 use cloacina::*;

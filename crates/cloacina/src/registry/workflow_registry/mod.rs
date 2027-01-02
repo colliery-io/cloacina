@@ -21,12 +21,12 @@
 
 #[macro_use]
 mod database;
-mod build;
+mod builds;
 pub mod filesystem;
 mod index;
 mod upload;
 
-pub use build::FetchedSource;
+pub use builds::FetchedSource;
 pub use database::{
     BuildQueueStats, ClaimedBuild, InspectedPackage, InterfaceCheck, InterfaceRebuild,
     InterfaceStatus, LoadState, PackageNeedingNewBuild, PackageVersionDelete, PinnedPackage,
