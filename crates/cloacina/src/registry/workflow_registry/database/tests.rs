@@ -2202,8 +2202,8 @@ async fn maintenance_build_limits_lists_the_packages_due_for_a_check() {
 }
 
 /// CLOACINA-T-1782: a version with no catalog entry, as 0.15.0 stored it. No
-/// list of the compiler has it, nobody can activate it, and it is on the list
-/// of the packages that need a new publish with the cause.
+/// list of the compiler has it, and nobody can activate it. The list of the
+/// packages that need a new publish has it, with the cause.
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn a_version_from_before_the_catalog_gets_no_build_and_no_activation() {

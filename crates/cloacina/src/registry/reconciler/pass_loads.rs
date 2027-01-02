@@ -308,9 +308,7 @@ impl RegistryReconciler {
             if is_stale_artifact_error(&message) {
                 self.request_new_build(&package, &message, &e).await;
             }
-            // The compiler describes no version from before the catalog.
-            let waits = !pass.before_catalog.contains(&package.id)
-                && self.waits_for_document(package.id).await;
+            let waits = self.waits_for_document(package.id, pass).await;
             self.record_failed_load(&package, &e.to_string(), waits)
                 .await;
         }

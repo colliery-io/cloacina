@@ -169,7 +169,7 @@ async fn an_old_version_with_no_document_does_not_wait_for_one() {
     assert!(cause.unwrap().contains(REASON));
 }
 
-/// A cancel that fails is tried again with the next load.
+/// After a cancel that fails, the next load does it again.
 #[tokio::test]
 async fn a_cancel_that_failed_is_done_at_a_later_pass() {
     let mut server = Server::start().await;

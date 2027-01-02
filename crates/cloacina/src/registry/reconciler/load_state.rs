@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use tracing::{debug, error, warn};
 
 use super::earlier_version::ReplacedSchedule;
+use super::pass_loads::PassLoads;
 use super::{PackageLoadMode, RegistryReconciler};
 use crate::registry::types::{WorkflowMetadata, WorkflowPackageId};
 
@@ -151,8 +152,14 @@ impl RegistryReconciler {
 
     /// Tells if a version waits for the compiler to describe it. A server
     /// that loads packages from their metadata does not load it before that.
-    pub(super) async fn waits_for_document(&self, package_id: WorkflowPackageId) -> bool {
+    /// The compiler describes no version from before the catalog.
+    pub(super) async fn waits_for_document(
+        &self,
+        package_id: WorkflowPackageId,
+        pass: &PassLoads,
+    ) -> bool {
         self.config.package_load_mode == PackageLoadMode::MetadataOnly
+            && !pass.before_catalog.contains(&package_id)
             && matches!(
                 self.registry.get_package_description(package_id).await,
                 Ok(Some(stored)) if stored.document.is_none() && stored.describe_error.is_none()

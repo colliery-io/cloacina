@@ -564,9 +564,9 @@ Sends a `.cloacina` archive as a multipart POST to
     version [does not run](../troubleshooting/#is-from-a-release-before-0160).
   - A Rust package has a build for a plugin interface that the server does not
     load. A rebuild of it from kept source still has the old interface.
-- Each row of `--needs-new-build` names the version, the interface of the build
-  (`BUILT FOR`), the interface that the release loads (`LOADS`), the cause and
-  the step to take. With `--all-tenants` (platform admin key), the list covers
+- Each row of `--needs-new-build` names the version, the cause and the step to
+  take. `BUILT FOR` is the interface of the build. `LOADS` is the interface that
+  the release loads. With `--all-tenants` (platform admin key), the list covers
   each tenant.
 - `BUILT FOR` also shows the interface of a library that an older fidius
   version built, such as a package built against the 0.12 crates. When the

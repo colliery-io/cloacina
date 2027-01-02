@@ -48,8 +48,8 @@ impl RegistryReconciler {
     }
 
     /// Cancels the executions of a version in service with no catalog entry.
-    /// Gives the error of its load. The next try of the load cancels again, so a
-    /// cancel that failed is done then.
+    /// Gives the error of its load. The next try of the load cancels again, also
+    /// after a cancel that failed.
     pub(super) async fn refuse_before_catalog(&self, package: &WorkflowMetadata) -> RegistryError {
         let version = VersionBeforeCatalog {
             id: package.id,
