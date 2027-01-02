@@ -624,6 +624,17 @@ async fn the_poll_triggers_come_from_the_active_versions() {
     assert_eq!(polls.unwrap(), expected);
 }
 
+/// CLOACINA-T-1878: a read of a build for dispatch asks for the length of the
+/// library, and not for its bytes.
+#[cfg(feature = "sqlite")]
+#[test]
+fn a_read_for_dispatch_does_not_ask_for_the_library() {
+    let query = workflow_packages::table.select(DispatchRow::as_select());
+    let sql = diesel::debug_query::<diesel::sqlite::Sqlite, _>(&query).to_string();
+    assert_eq!(sql.matches("compiled_data").count(), 1, "{sql}");
+    assert!(sql.contains("LENGTH(compiled_data)"), "{sql}");
+}
+
 /// CLOACINA-T-1201: the target of the primary build is the document's
 /// `target_triple`; a document with none, or no JSON, records none.
 #[test]
